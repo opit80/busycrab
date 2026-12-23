@@ -27,6 +27,8 @@ export interface PresenceClientOptions {
 export interface PresenceStatus {
   connected: boolean;
   user: DiscordUser | null;
+  /** What Discord accepted last over this connection; null when that was nothing. */
+  applied: DiscordActivity | null;
   lastError: string | null;
   lastAppliedAt: number | null;
   writesInWindow: number;
@@ -45,6 +47,7 @@ export class PresenceClient {
   /** undefined = nothing requested yet */
   #desired: DiscordActivity | null | undefined = undefined;
   #appliedKey = "null";
+  #applied: DiscordActivity | null = null;
   #lastAppliedAt: number | null = null;
   #writes: number[] = [];
   #lastWriteAt = 0;
@@ -95,6 +98,7 @@ export class PresenceClient {
     return {
       connected: this.#connected,
       user: this.#user,
+      applied: this.#connected ? this.#applied : null,
       lastError: this.#lastError,
       lastAppliedAt: this.#lastAppliedAt,
       writesInWindow: this.#writes.filter((t) => now - t < this.#o.windowMs).length,
@@ -146,6 +150,7 @@ export class PresenceClient {
       this.#announcedWaiting = false;
       // A fresh connection shows nothing until we set something.
       this.#appliedKey = "null";
+      this.#applied = null;
       this.#log.info(`discord: connected${user ? ` as ${user.username}` : ""}`);
       this.#schedule(0);
     } catch (err) {
@@ -209,6 +214,7 @@ export class PresenceClient {
     try {
       await ipc.setActivity(desired);
       this.#appliedKey = key;
+      this.#applied = desired;
       this.#lastAppliedAt = Date.now();
       this.#log.debug(`discord: applied ${desired ? desired.details ?? "activity" : "clear"}`);
     } catch (err) {

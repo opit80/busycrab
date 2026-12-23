@@ -117,13 +117,15 @@ export interface Field {
 
 export const isHidden = (cfg: Config, now: number): boolean => cfg.hidden || now < cfg.hiddenUntil;
 
-export function panelFor(cfg: Config, s: { now: number; connected: boolean; user: string | null; card: Card | null; usage: Usage | null; autostart: boolean; open?: boolean; activity?: DiscordActivity | null; /** The model in use, for the previews. */ model?: string | null; /** Likewise the sessions. */ sessions?: LiveSession[] }): Panel {
+export function panelFor(cfg: Config, s: { now: number; connected: boolean; user: string | null; card: Card | null; usage: Usage | null; autostart: boolean; open?: boolean; activity?: DiscordActivity | null; /** What Discord has already: updates wait for its limits. */ sent?: DiscordActivity | null; /** The model in use, for the previews. */ model?: string | null; /** Likewise the sessions. */ sessions?: LiveSession[] }): Panel {
   const L = tongue(cfg.lang);
   const p = L.t.panel;
   const hidden = isHidden(cfg, s.now);
   const napping = !cfg.hidden && s.now < cfg.hiddenUntil;
   const closed = !s.card && !s.open;
-  const details = s.card ? plain(s.card.details) : "";
+  // the live card shows what Discord has, not what it gets next
+  const shown = (s.card && s.sent) || s.activity;
+  const details = s.card ? plain(shown?.details ?? s.card.details) : "";
   // Claude is open but idle, and the settings file says not to show that
   const quiet = !s.card && !closed;
   const status = napping ? p.snoozed : hidden || quiet ? p.hidden : closed ? p.closed : s.connected ? p.live : p.waiting;
@@ -177,17 +179,17 @@ export function panelFor(cfg: Config, s: { now: number; connected: boolean; user
     title: cfg.appName,
     details,
     line: plain(s.card?.lines.find((l) => !isBar(l)) ?? ""),
-    start: s.card?.start ?? 0,
+    start: s.card ? (shown?.timestamps?.start ?? s.card.start ?? 0) : 0,
     discord: {
       heading: tongue(cfg.cardLang).t.playing,
       name: cfg.appName,
-      details: s.activity?.details ?? "",
-      state: s.activity?.state ?? "",
-      hover: s.activity?.assets?.large_text ?? "",
-      badge: s.activity?.assets?.small_image?.match(/rank-\d\.png/)?.[0] ?? "",
-      badgeHover: s.activity?.assets?.small_text ?? "",
+      details: shown?.details ?? "",
+      state: shown?.state ?? "",
+      hover: shown?.assets?.large_text ?? "",
+      badge: shown?.assets?.small_image?.match(/rank-\d\.png/)?.[0] ?? "",
+      badgeHover: shown?.assets?.small_text ?? "",
     },
-    art: s.card ? artOf(cfg, s.card, s.now) : "",
+    art: s.card ? (shown?.assets?.large_image?.match(/[^/]+\/[^/?]+\.gif(?=\?|$)/)?.[0] ?? artOf(cfg, s.card, s.now)) : "",
     progress: s.card?.progress ? { ...s.card.progress, label: `${s.card.progress.done}/${s.card.progress.total}` } : null,
     show: on("show", p.showCard, !hidden),
     snooze: on("snooze", napping ? p.showNow : p.hideHour, napping),

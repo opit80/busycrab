@@ -190,8 +190,8 @@ export async function runDaemon(): Promise<void> {
       }
       discord.set(hidden ? null : act);
       if ((card?.state ?? "none") !== shown) log(`→ ${(shown = card?.state ?? "none")}`);
-      const connected = discord.status().connected;
-      const panel = panelFor(cfg, { now, connected, user: discord.status().user?.username ?? null, card, usage: obs.usage.summary(now), autostart: autostartEnabled(), open, activity: act, model, sessions });
+      const { connected, applied } = discord.status();
+      const panel = panelFor(cfg, { now, connected, user: discord.status().user?.username ?? null, card, usage: obs.usage.summary(now), autostart: autostartEnabled(), open, activity: act, sent: hidden ? null : applied, model, sessions });
       const s = JSON.stringify({ discord: connected, error: discord.status().lastError, activity: hidden ? null : act, panel }, null, 2);
       if (s !== state) writeFileSync(statePath(), (state = s));
     } catch (e) {

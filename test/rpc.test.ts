@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { EventEmitter } from "node:events";
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +15,8 @@ import { rankOf } from "../src/rank.ts";
 import { DOCTOR } from "../src/doctor-text.ts";
 import { type Config, DEFAULTS, mergeConfig } from "../src/config.ts";
 import { Steady } from "../src/daemon.ts";
+import type { DiscordIpc } from "../src/discord/ipc.ts";
+import { PresenceClient } from "../src/discord/presence.ts";
 import { LANGS, LOCALES, systemLang, Tongue } from "../src/i18n.ts";
 import { autostartEnabled, isHidden, panelFor, patchFor, setAutostart } from "../src/menu.ts";
 import { ALL_ART, onRing, renderFrame, ring, TEAM_MAX, THEMES } from "../src/render/scenes.ts";
@@ -846,6 +849,59 @@ test("sessions: the exact model of an agent comes from its transcript", () => {
   assert.deepEqual(r.read().sessions[0]!.agents, ["opus", own], "until it has answered");
   appendFileSync(log, JSON.stringify({ type: "assistant", message: { model: "<synthetic>" } }) + "\n" + JSON.stringify({ type: "assistant", message: { model: "claude-opus-5-6" } }) + "\n");
   assert.deepEqual(r.read().sessions[0]!.agents, ["claude-opus-5-6", own]);
+});
+
+test("the live card shows what Discord has, the preview what comes next", () => {
+  const cfg: Config = { ...DEFAULTS, tone: "plain", lang: "en", cardLang: "en" };
+  const make = (s: LiveSession, start: number) => {
+    const card = decide(cfg, snap([s]), usage, start, now)!;
+    return { card, activity: toActivity(cfg, card, usage, now) };
+  };
+  const old = make(session({ scene: "testing" }), now - 2e6);
+  const next = make(session({ scene: "coding" }), now - 1e6);
+  const ui = (sent: typeof old.activity | null, card: Card | null = next.card) => panelFor(cfg, { now, connected: true, user: null, card, usage, autostart: true, activity: card && next.activity, sent });
+  const p = ui(old.activity);
+  assert.deepEqual([p.discord.details, p.details, p.art, p.start], [old.activity.details, old.card.details, ui(null, old.card).art.replace("coding", "testing"), old.card.start]);
+  assert.deepEqual([p.preview.current, p.preview.states.find((x) => x.id === "coding")!.details], ["coding", next.card.details]);
+  // nothing sent yet, or hidden: the card as it would be
+  assert.deepEqual([ui(null).discord.details, ui(null).start], [next.activity.details, next.card.start]);
+  // Claude is closed: no card, whatever Discord had
+  assert.deepEqual([ui(old.activity, null).discord.details, ui(old.activity, null).art, ui(old.activity, null).start], ["", "", 0]);
+});
+
+test("the last card Discord accepted: not one that waits, was refused or belongs to an old connection", async () => {
+  let refuse = false;
+  const made: Array<EventEmitter & { close(reason: string): void }> = [];
+  const ipcFactory = () => {
+    const ipc = Object.assign(new EventEmitter(), {
+      connect: async () => null,
+      setActivity: async () => { if (refuse) throw new Error("refused"); },
+      close(reason: string) { ipc.emit("close", reason); },
+    });
+    made.push(ipc);
+    return ipc as unknown as DiscordIpc;
+  };
+  const c = new PresenceClient({ clientId: "1", ipcFactory, minGapMs: 60, maxWritesPerWindow: 1000, baseBackoffMs: 40 });
+  const until = async (ok: () => boolean) => { for (let i = 0; !ok(); i++) { assert.ok(i < 300, "timeout"); await new Promise((r) => setTimeout(r, 10)); } };
+  const has = () => c.status().applied?.details;
+  c.start();
+  c.set({ details: "one" });
+  assert.equal(has(), undefined);
+  await until(() => has() === "one");
+  c.set({ details: "two" });
+  assert.equal(has(), "one", "it waits for the limit");
+  await until(() => has() === "two");
+  refuse = true;
+  c.set({ details: "three" });
+  await until(() => c.status().lastError === "refused");
+  assert.equal(has(), "two");
+  made[0]!.close("gone");
+  assert.equal(has(), undefined);
+  refuse = false;
+  await until(() => has() === "three");
+  c.set(null);
+  await until(() => has() === undefined);
+  await c.stop();
 });
 
 test("preview: the state of right now is the live card, the others use the live sessions", () => {
