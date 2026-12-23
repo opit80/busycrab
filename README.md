@@ -18,6 +18,7 @@ Busycrab puts an animated card on your Discord profile while you use the Claude 
 </p>
 
 - **19 states, each with its own scene:** thinking, writing code, running tests, waiting for your answer, several agents at once, and more. Clawd dresses to match the model, and the scenery follows the time of day and the season.
+- **Several sessions at once:** the picture shows every task, with all their agents circling in the sky behind them. The title is about the session with the most agents; the others share a line and are listed in the tooltip.
 - **What you did:** model, steps, tokens, working time, changed lines, streak, and what the same tokens would cost on the Claude API.
 - **Your card, your words:** change what each state says, shows and looks like, or switch the card off for that state.
 - **16 languages**, set separately for the card and for the app.
@@ -36,10 +37,10 @@ If your friends see nothing, turn on sharing of your activity in Discord under U
 
 ## Make it yours
 
-Click the crab next to the clock for the quick panel, or double-click it for the app.
+Click the crab next to the clock for the quick panel, or double-click it for the app. Every switch on the Card page says what it writes on the card, and the card turns to it at once. **One state** gives each of the 19 states its own text, contents and animation.
 
 <p align="center">
-  <img src="./assets/readme/card.png" width="100%" alt="The Card page: all 19 states, and below them the card of the selected state with its text, its contents and its animation">
+  <img src="./assets/readme/card.png" width="100%" alt="The Card page: the card with arrows to its pages, and beside it a switch for each thing it can show, with the text it would write">
 </p>
 
 Your texts can contain live values: `{model}` `{tokens}` `{month}` `{total}` `{time}` `{added}` `{removed}` `{streak}` `{rank}`.
@@ -76,7 +77,7 @@ You can switch off each of these, or the whole card. There is no server and no t
 git clone https://github.com/opit80/busycrab
 cd busycrab
 npm run app     # the desktop app; needs Rust 1.99 and the Visual Studio C++ build tools
-npm run setup   # downloads the animations (150 MB), builds the tray icon and starts everything
+npm run setup   # downloads the animations (475 MB), builds the tray icon and starts everything
 ```
 
 Without `npm run app` you still get the card, the tray icon and the quick panel. How the parts work together is described in [CONTRIBUTING.md](CONTRIBUTING.md).

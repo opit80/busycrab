@@ -109,46 +109,42 @@ pub fn with(change: impl FnOnce(&mut Layout)) -> crate::model::Panel {
 #[gpui::test]
 fn a_block_is_dragged_to_another_position(cx: &mut TestAppContext) {
     let mut app = App::arranging(Page::Card, cx);
-    let start = app.edge("tone");
+    let start = app.edge("look");
     app.down(start);
     app.to(start + point(px(2.), px(1.)));
     assert!(app.see(|v| v.held().is_none()), "a small slip is still a click");
-    let look = app.place("look");
-    app.to(point(start.x, look.bottom() - px(3.)));
-    assert_eq!(app.ids("card"), ["preview", "lines", "look", "tone", "title", "own"], "the others make room at once");
+    let title = app.place("title");
+    app.to(point(start.x, title.bottom() - px(3.)));
+    assert_eq!(app.ids("card"), ["preview", "title", "look", "own"], "the others make room at once");
     assert!(app.sent().is_empty(), "nothing is sent before the drop");
 
-    app.answer(Event::Panel(with(|l| assert!(l.put("tone", HIDDEN, 0) && l.put("own", "card", 0))).into()));
-    assert_eq!(
-        app.ids("card"),
-        ["preview", "lines", "look", "tone", "title", "own"],
-        "news waits until the hand is empty"
-    );
+    app.answer(Event::Panel(with(|l| assert!(l.put("look", HIDDEN, 0) && l.put("own", "card", 0))).into()));
+    assert_eq!(app.ids("card"), ["preview", "title", "look", "own"], "news waits until the hand is empty");
     assert!(app.see(|v| v.held().is_some()));
 
-    app.up(point(start.x, look.bottom() - px(3.)));
-    assert_eq!(app.ids("card"), ["preview", "lines", "look", "tone", "title", "own"]);
+    app.up(point(start.x, title.bottom() - px(3.)));
+    assert_eq!(app.ids("card"), ["preview", "title", "look", "own"]);
     assert!(app.see(|v| v.arrange.hand.is_none()), "it has landed");
     app.sent_once();
     app.answer(Event::Panel(panel("later", "", true).into()));
-    assert_eq!(app.ids("card")[2], "look", "older news does not undo it");
+    assert_eq!(app.ids("card")[1], "title", "older news does not undo it");
     app.answer(Event::Idle);
     app.answer(Event::Panel(panel("last", "", true).into()));
     app.cx.executor().advance_clock(Duration::from_secs(2));
     app.cx.run_until_parked();
-    assert_eq!(app.ids("card")[2], "tone", "the service has the last word");
+    assert_eq!(app.ids("card")[1], "look", "the service has the last word");
 }
 
 #[gpui::test]
 fn a_drop_on_nothing_changes_nothing(cx: &mut TestAppContext) {
     let mut app = App::arranging(Page::Card, cx);
     let before = app.see(|v| v.layout.clone());
-    let start = app.edge("title");
+    let start = app.edge("own");
     // Outside the window; over the column, which is too narrow for it; and with Escape.
     for end in [point(px(-80.), px(300.)), point(px(150.), px(400.)), point(px(600.), px(75.))] {
         app.down(start);
         app.to(point(px(600.), px(75.)));
-        assert_eq!(app.ids("card")[0], "title");
+        assert_eq!(app.ids("card")[0], "own");
         app.to(end);
         if end.x == px(600.) {
             app.cx.simulate_keystrokes("escape");
@@ -163,7 +159,7 @@ fn a_drop_on_nothing_changes_nothing(cx: &mut TestAppContext) {
     app.to(point(px(600.), px(75.)));
     app.cx.simulate_mouse_move(point(px(600.), px(76.)), None, NONE);
     app.rest();
-    assert_eq!(app.ids("card")[0], "title");
+    assert_eq!(app.ids("card")[0], "own");
     app.sent_once();
 }
 
@@ -171,7 +167,7 @@ fn a_drop_on_nothing_changes_nothing(cx: &mut TestAppContext) {
 fn a_block_goes_through_a_tab_to_another_page(cx: &mut TestAppContext) {
     let mut app = App::arranging(Page::Card, cx);
     let stats = app.place(&tab("stats")).center();
-    app.down(app.edge("tone"));
+    app.down(app.edge("look"));
     app.to(stats);
     assert_eq!(app.page(), Page::Card, "not while it only passes");
     app.cx.executor().advance_clock(OPENS + Duration::from_millis(20));
@@ -181,15 +177,15 @@ fn a_block_goes_through_a_tab_to_another_page(cx: &mut TestAppContext) {
     let below = app.place("daily").bottom() - px(5.);
     app.to(point(stats.x, below));
     app.up(point(stats.x, below));
-    assert_eq!(app.ids("stats")[..2], ["daily", "tone"]);
+    assert_eq!(app.ids("stats")[..2], ["daily", "look"]);
     app.sent_once();
 
     // Dropped on a tab at once.
-    app.down(app.edge("tone") + point(px(0.), px(0.)));
+    app.down(app.edge("look") + point(px(0.), px(0.)));
     let animations = app.place(&tab("animations")).center();
     app.to(animations);
     app.up(animations);
-    assert_eq!((app.page(), app.ids("animations")), (Page::Animations, vec!["tone".into(), "scenes".into()]));
+    assert_eq!((app.page(), app.ids("animations")), (Page::Animations, vec!["look".into(), "scenes".into()]));
     app.sent_once();
 
     // What keeps its page goes nowhere else.
@@ -221,54 +217,54 @@ fn small_blocks_fit_the_column(cx: &mut TestAppContext) {
 #[gpui::test]
 fn hidden_blocks_wait_in_the_tray(cx: &mut TestAppContext) {
     let mut app = App::arranging(Page::Card, cx);
-    app.click_on("hide-tone");
+    app.click_on("hide-look");
     app.rest();
-    assert_eq!(app.ids(HIDDEN), ["tone"]);
+    assert_eq!(app.ids(HIDDEN), ["look"]);
     app.sent_once();
-    app.cx.simulate_click(app.place(&chip("tone")).center(), NONE);
+    app.cx.simulate_click(app.place(&chip("look")).center(), NONE);
     app.rest();
-    assert_eq!(app.ids("card")[2], "tone", "back where it was");
+    assert_eq!(app.ids("card")[1], "look", "back where it was");
     app.sent_once();
 
     let tray = app.place("tray").center();
-    app.down(app.edge("tone"));
+    app.down(app.edge("look"));
     app.to(tray);
     app.up(tray);
-    assert_eq!(app.ids(HIDDEN), ["tone"]);
+    assert_eq!(app.ids(HIDDEN), ["look"]);
     app.sent_once();
     // Out of the tray by a drag.
-    let top = app.place("lines").origin + point(px(200.), px(3.));
-    app.down(app.place(&chip("tone")).center());
+    let top = app.place("preview").origin + point(px(200.), px(3.));
+    app.down(app.place(&chip("look")).center());
     app.to(top);
     app.up(top);
-    assert_eq!(app.ids("card")[1], "tone");
+    assert_eq!(app.ids("card")[0], "look");
     app.sent_once();
 }
 
 #[gpui::test]
 fn two_halves_stand_side_by_side(cx: &mut TestAppContext) {
     let mut app = App::arranging(Page::Card, cx);
-    app.click_on("width-tone");
-    app.rest();
-    app.sent_once();
     app.click_on("width-look");
     app.rest();
     app.sent_once();
-    let (tone, look) = (app.place("tone"), app.place("look"));
-    assert_eq!((tone.top(), tone.size.width), (look.top(), look.size.width));
-    assert!(look.left() > tone.right());
+    app.click_on("width-title");
+    app.rest();
+    app.sent_once();
+    let (look, title) = (app.place("look"), app.place("title"));
+    assert_eq!((look.top(), look.size.width), (title.top(), title.size.width));
+    assert!(title.left() > look.right());
     // Side by side the pointer passes them sideways.
-    let right = point(look.right() - px(20.), look.center().y);
-    app.down(app.edge("tone"));
+    let right = point(title.right() - px(20.), title.center().y);
+    app.down(app.edge("look"));
     app.to(right);
     app.up(right);
-    assert_eq!(app.ids("card")[2..4], ["look", "tone"]);
+    assert_eq!(app.ids("card")[1..3], ["title", "look"]);
     app.sent_once();
     // Too narrow for two.
     app.cx.simulate_resize(size(px(720.), px(480.)));
     app.rest();
-    assert!(app.place("tone").top() > app.place("look").bottom());
-    assert!(app.see(|v| v.layout.block("tone").unwrap().half), "it is only drawn that way");
+    assert!(app.place("look").top() > app.place("title").bottom());
+    assert!(app.see(|v| v.layout.block("look").unwrap().half), "it is only drawn that way");
 }
 
 #[gpui::test]
@@ -325,36 +321,36 @@ fn a_page_asked_for_opens_unless_it_is_hidden(cx: &mut TestAppContext) {
 #[gpui::test]
 fn everything_works_with_the_keyboard(cx: &mut TestAppContext) {
     let mut app = App::arranging(Page::Card, cx);
-    app.focus_on("tone");
+    app.focus_on("look");
     app.keys("down");
-    assert_eq!(app.ids("card"), ["preview", "lines", "look", "tone", "title", "own"]);
+    assert_eq!(app.ids("card"), ["preview", "title", "look", "own"]);
     app.sent_once();
     app.keys("up up up up");
-    assert_eq!(app.ids("card")[0], "tone");
-    assert_eq!(app.sent().len(), 3, "at the top there is nothing left to do");
+    assert_eq!(app.ids("card")[0], "look");
+    assert_eq!(app.sent().len(), 2, "at the top there is nothing left to do");
     app.keys("ctrl-right ctrl-right");
-    assert_eq!((app.page(), app.ids("stats")[0].as_str()), (Page::Stats, "tone"));
+    assert_eq!((app.page(), app.ids("stats")[0].as_str()), (Page::Stats, "look"));
     app.keys("ctrl-left ctrl-left ctrl-left");
-    assert_eq!((app.page(), app.ids("card")[0].as_str()), (Page::Card, "tone"), "too wide for the column");
+    assert_eq!((app.page(), app.ids("card")[0].as_str()), (Page::Card, "look"), "too wide for the column");
     app.sent();
     // Its width and its way out are the next two stops.
     app.keys("tab");
     app.enter();
-    assert!(app.see(|v| v.layout.block("tone").unwrap().half));
+    assert!(app.see(|v| v.layout.block("look").unwrap().half));
     app.sent_once();
     app.keys("tab");
     app.enter();
-    assert_eq!(app.ids(HIDDEN), ["tone"]);
+    assert_eq!(app.ids(HIDDEN), ["look"]);
     app.sent_once();
-    app.focus_on("tone");
+    app.focus_on("look");
     app.keys("enter");
-    assert_eq!(app.ids("card")[0], "tone");
+    assert_eq!(app.ids("card")[0], "look");
     app.sent_once();
     app.keys("delete");
-    assert_eq!(app.ids(HIDDEN), ["tone"]);
+    assert_eq!(app.ids(HIDDEN), ["look"]);
     app.sent_once();
     app.keys("down");
-    assert_eq!(app.ids("card")[..2], ["lines", "preview"], "the next one has the keyboard now");
+    assert_eq!(app.ids("card")[..2], ["title", "preview"], "the next one has the keyboard now");
     app.sent_once();
 
     app.focus_on("numbers");
@@ -376,7 +372,7 @@ fn everything_works_with_the_keyboard(cx: &mut TestAppContext) {
 #[gpui::test]
 fn nothing_inside_a_block_works_meanwhile(cx: &mut TestAppContext) {
     let mut app = App::arranging(Page::Card, cx);
-    for id in ["lines", "tone", "title", "own", "status", "calendar"] {
+    for id in ["preview", "look", "title", "own", "status", "calendar"] {
         let b = app.place(id);
         for at in [b.center(), b.origin + point(px(40.), px(50.)), point(b.right() - px(20.), b.center().y)] {
             app.cx.simulate_click(at, NONE);
@@ -397,7 +393,7 @@ fn nothing_inside_a_block_works_meanwhile(cx: &mut TestAppContext) {
 #[gpui::test]
 fn the_default_comes_back_with_a_second_press(cx: &mut TestAppContext) {
     let mut app = App::arranging(Page::Card, cx);
-    app.view.clone().update_in(app.cx, |v, window, cx| v.hide("tone", window, cx));
+    app.view.clone().update_in(app.cx, |v, window, cx| v.hide("look", window, cx));
     app.rest();
     assert!(app.see(|v| v.layout.custom));
     app.sent();
@@ -436,7 +432,7 @@ fn the_page_scrolls_while_something_is_held_near_its_end(cx: &mut TestAppContext
 fn a_drag_survives_a_new_size_and_needs_no_effects(cx: &mut TestAppContext) {
     let mut app = App::arranging(Page::Card, cx);
     app.cx.update(|_, cx| cx.set_reduce_motion(true));
-    app.down(app.edge("lines"));
+    app.down(app.edge("preview"));
     app.to(point(px(700.), px(500.)));
     app.cx.simulate_resize(size(px(720.), px(480.)));
     app.rest();

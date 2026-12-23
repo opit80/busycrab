@@ -27,7 +27,15 @@ macro_rules! data {
 }
 
 data! {
-    struct Toggle { id: String = "lenient", label: String = "lenient", checked: bool = "lenient", }
+    struct Toggle {
+        id: String = "lenient",
+        label: String = "lenient",
+        checked: bool = "lenient",
+        /// What it puts on the card, or what it does.
+        note: String = "lenient",
+        /// Which of the lines of its state holds that, while it is on.
+        at: Option<usize> = "lenient",
+    }
     struct Group { title: String = "lenient", items: Vec<Toggle> = "list", }
     struct Languages { title: String = "lenient", card: Vec<Toggle> = "list", panel: Vec<Toggle> = "list", }
     struct Progress { done: f32 = "lenient", total: f32 = "lenient", label: String = "lenient", }
@@ -102,6 +110,11 @@ data! {
         background: String = "lenient",
         reset: String = "lenient",
         off: String = "lenient",
+        all: String = "lenient",
+        one: String = "lenient",
+        turns: String = "lenient",
+        back: String = "lenient",
+        next: String = "lenient",
     }
     /// One state of the card as Discord would show it, and what the user can change for it alone.
     struct State {
@@ -133,6 +146,8 @@ data! {
         /// How long each line stays; 0: only the first one is shown.
         #[serde(rename = "rotateSec")]
         rotate: u64 = "lenient",
+        /// The card without the settings of single states; its parts are the general switches.
+        general: Option<State> = "lenient",
         /// Empty with an older service.
         states: Vec<State> = "list",
         pictures: Vec<Named> = "list",
@@ -290,6 +305,7 @@ impl Panel {
             .chain(&mut self.tone.items)
             .chain(&mut self.languages.card)
             .chain(&mut self.languages.panel)
+            .chain(self.preview.general.iter_mut().flat_map(|s| &mut s.parts))
             .chain(self.preview.states.iter_mut().flat_map(|s| std::iter::once(&mut s.shown).chain(&mut s.parts)))
     }
 
@@ -299,8 +315,9 @@ impl Panel {
             for t in choice {
                 t.checked = t.id == id;
             }
-        } else if let Some(t) = self.toggles().find(|t| t.id == id) {
-            t.checked = !t.checked;
+        } else {
+            // A general switch is in more than one list.
+            self.toggles().filter(|t| t.id == id).for_each(|t| t.checked = !t.checked);
         }
     }
 
@@ -341,7 +358,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!((p.title.as_str(), p.details.as_str(), p.start), ("", "ok", 0));
-        assert_eq!(p.chips.items, [Toggle { id: "a".into(), label: "A".into(), checked: false }]);
+        assert_eq!(p.chips.items, [Toggle { id: "a".into(), label: "A".into(), checked: false, ..Toggle::default() }]);
     }
 
     #[test]

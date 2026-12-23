@@ -535,7 +535,7 @@ impl Busycrab {
             }
         }
         if *panel != before {
-            if id.starts_with("state:") {
+            if self.state().is_some_and(|s| s.shown.id == id || s.parts.iter().any(|t| t.id == id)) {
                 self.keep_state();
             }
             self.sent(id.to_owned(), cx);

@@ -8,7 +8,7 @@ import { blinkAt, circle, clamp, ellipse, g, lerp, line, n, path, rect, softStar
 
 export const SCENES = ["idle", "thinking", "writing", "coding", "terminal", "testing", "building", "installing", "reading", "web", "shipping", "tools", "waiting", "done", "error", "record", "streak"] as const;
 export type Scene = (typeof SCENES)[number];
-export const TEAM_MAX = 6;
+export const TEAM_MAX = 12;
 export const MULTI_MAX = 6;
 
 export { spark };
@@ -810,77 +810,139 @@ function plus(x: number, y: number): string {
   return circle(x, y, 19, "#ffffff") + stroke(`M${x - 8} ${y}H${x + 8}M${x} ${y - 8}V${y + 8}`, "#7a4fd0", 7);
 }
 
-/** Clawd conducts with a star wand. Helpers march round, and each one has its own moment: a jump, a stumble or a wave. */
+const DIGITS: Record<string, string> = {
+  "0": "M5 0C8.5 0 10 3 10 8S8.5 16 5 16 0 13 0 8 1.5 0 5 0Z", "1": "M2 3L6 0V16", "2": "M.5 4C.5 1.5 2.5 0 5 0S9.5 1.6 9.5 4.2C9.5 8 .5 11.5 .5 16H10",
+  "3": "M.5 1.5C1.5 .5 3 0 5 0 8 0 9.3 1.7 9.3 3.8S7.5 7.4 4 7.4C7.8 7.4 10 9 10 11.7S8 16 5 16C2.8 16 1 15.2 0 13.8", "4": "M7.5 16V0L0 11H10.5",
+  "5": "M9 0H1.5L1 7C2 6.2 3.4 5.8 5 5.8 8 5.8 10 7.8 10 10.8S8 16 5 16C2.8 16 1 15.2 0 13.8", "6": "M8.5 0C4 1.5 0 5.5 0 10.8 0 14 2 16 5 16S10 14 10 10.9 8 6 5 6C2.6 6 .8 7.4 .2 9.5",
+  "7": "M0 0H10L4 16", "8": "M5 7.4C2.5 7.4 .8 5.8 .8 3.7S2.5 0 5 0 9.2 1.6 9.2 3.7 7.5 7.4 5 7.4ZM5 7.4C2 7.4 0 9.2 0 11.7S2 16 5 16 10 14.2 10 11.7 8 7.4 5 7.4Z",
+  "9": "M1.5 16C6 14.5 10 10.5 10 5.2 10 2 8 0 5 0S0 2 0 5.1 2 10 5 10C7.4 10 9.2 8.6 9.8 6.5", "+": "M5 4V13M.5 8.5H9.5",
+};
+
+/** How many helpers there are, next to a tiny one: "3", or "12+". */
+function tally(count: number, top = 12): string {
+  const text = count > TEAM_MAX ? `${TEAM_MAX}+` : String(count);
+  const w = 46 + text.length * 16;
+  return rect(12, top, w, 34, "#ffffff", 17) + clawd({ x: 32, y: top + 27, s: 0.2 }, { skin: SKINS[1]! }) + [...text].map((c, i) => g({ x: 51 + i * 16, y: top + 9 }, stroke(DIGITS[c]!, "#5a35b0", 4.6))).join("");
+}
+
+interface Ring {
+  rx: number;
+  ry: number;
+  cy: number;
+  size: number;
+}
+
+/** The ring the helpers fly on. A crowd gets a wider one that lies lower, so nobody disappears behind Clawd. */
+export function ring(count: number): Ring {
+  const n = Math.min(TEAM_MAX, Math.max(1, count));
+  const crowd = n > 6;
+  return { rx: n <= 2 ? 90 : n <= 4 ? 94 : n <= 6 ? 98 : 103, ry: crowd ? 40 : 33, cy: crowd ? 192 : 188, size: n <= 2 ? 0.46 : n <= 4 ? 0.41 : n <= 6 ? 0.36 : n <= 8 ? 0.32 : n <= 10 ? 0.29 : 0.265 };
+}
+
+/** The angle after the share `u` of the way round. All fly at the same speed, so the gaps between them are equal at the narrow ends too. */
+export function onRing(rx: number, ry: number, u: number): number {
+  const STEPS = 360;
+  let way = WAYS.get(rx * 1000 + ry);
+  if (!way) {
+    way = [0];
+    for (let i = 1; i <= STEPS; i++) way.push(way[i - 1]! + Math.hypot(rx * Math.sin(((i - 0.5) / STEPS) * TAU), ry * Math.cos(((i - 0.5) / STEPS) * TAU)));
+    WAYS.set(rx * 1000 + ry, way);
+  }
+  const goal = wrap(u) * way[STEPS]!;
+  const i = Math.max(1, way.findIndex((w) => w >= goal));
+  return ((i - 1 + (goal - way[i - 1]!) / (way[i]! - way[i - 1]!)) / STEPS) * TAU;
+}
+const WAYS = new Map<number, number[]>();
+
+/** The helpers on their way round, the farthest first. `dim`: how visible that one is. */
+function flock(t: number, N: number, { rx, ry, cy, size }: Ring, dim: number): Array<{ near: number; svg: string }> {
+  return Array.from({ length: N }, (_, i) => {
+    const at = (u: number) => {
+      const th = onRing(rx, ry, i / N + u + 0.06);
+      const near = (Math.sin(th) + 1) / 2;
+      return { th, near, x: 128 + Math.cos(th) * rx, y: cy + Math.sin(th) * ry, z: 0.8 + 0.32 * near };
+    };
+    const beat = i * 0.382;
+    // with seven the last one flies next to the first
+    const skin = SKINS[1 + (N % 6 === 1 && i === N - 1 && i ? 2 : i % 6)]!;
+    const m: Motion = (u) => {
+      const p = at(u);
+      return { x: p.x, y: p.y - 9 * size * (1 + wave(u, 4, beat)), s: size * p.z, rot: 7 * wave(u, 4, beat + 0.25) };
+    };
+    const p = at(t);
+    let trail = "";
+    for (let k = 1; k <= 4; k++) {
+      const q = at(t - (0.017 + 0.011 * k) * (0.6 + size));
+      trail += circle(q.x, q.y - 26 * size, (9 - k * 1.7) * size * p.z, skin.base, `opacity="${n(0.62 - k * 0.12)}"`);
+    }
+    const wink = wrap(0.1 + beat);
+    const flap = 26 * wave(t, 8, beat);
+    const body = perform(m, t, { skin, eyes: wave(t, 1, beat) > 0.75 ? "happy" : "open", blink: blinks(t, wink, wrap(wink + 0.45)), lookX: -0.8 * Math.cos(p.th), lookY: -0.6 * Math.sin(p.th), walk: t * 8 + beat, stride: -4 * Math.sin(p.th), armL: 96 + flap, armR: 96 - flap });
+    return { near: p.near, svg: `<g opacity="${n(dim + (1 - dim) * Math.min(1, p.near * 1.6))}">${trail}${ellipse(p.x, p.y + 5, 50 * size * p.z, 9 * size, "#120833", `opacity="0.3"`)}${body}</g>` };
+  }).sort((a, b) => a.near - b.near);
+}
+
+const orbit = ({ rx, ry, cy, size }: Ring, o: number): string => ellipse(128, cy - 6 * size, rx, ry, "none", `stroke="#ffffff" stroke-width="2.6" stroke-dasharray="2 9" stroke-linecap="round" opacity="${o}"`);
+
+/** Clawd floats above the clouds and conducts with a star wand while the helpers circle round, small and dim behind, large and bright in front. */
 function team(t: number, count: number): string {
   const N = Math.min(TEAM_MAX, Math.max(1, count));
-  let out = stage(t, { inner: "#8b62d9", outer: "#2a1656", ray: 0.06, floor: "#50309a" });
-  const cy = 176;
-  const mini = N <= 2 ? 0.5 : N <= 4 ? 0.44 : 0.38;
-  const items: Array<{ d: number; svg: string }> = [];
-  for (let i = 0; i < N; i++) {
-    const cue = wrap(0.12 + i * 0.382);
-    const act = i % 3;
-    const place = (u: number) => {
-      const th = TAU * (i / N + u) + 0.05 * wave(u, 2, i * 0.3);
-      const d = Math.sin(th);
-      return { th, d, z: 0.8 + 0.3 * ((d + 1) / 2) };
-    };
-    const jump = (u: number) => (act === 0 ? hop(u, cue, 0.2, 26, 0.16) : hop(u, cue + 0.5, 0.13, 9, 0.1));
-    const busy = during(t, cue, cue + 0.2, 0.04);
-    const m: Motion = (u) => {
-      const p = place(u);
-      const h = jump(u);
-      const step = act === 0 ? 1 - during(u, cue, cue + 0.2, 0.03) : 1;
-      return {
-        x: 128 + Math.cos(p.th) * 92, y: cy + p.d * 36 + 22 - (h.h + 5 * step * Math.abs(wave(u, 5, i * 0.37))) * p.z * (mini / 0.44), s: mini * p.z,
-        q: h.q * (act === 1 ? keys(u - cue, [[0, 1], [0.05, 0.8, fling], [0.1, 1.08], [0.15, 1], [0.95, 1]]) : 1),
-        rot: act === 1 ? 20 * wobble(u, cue, 0.2, 1.5) : 4 * step * wave(u, 5, i * 0.37),
-      };
-    };
-    const p = place(t);
-    const a = m(t);
-    const floor = cy + p.d * 36 + 23;
-    const boss = -Math.cos(p.th);
-    const swing = 18 * wave(t, 5, i * 0.37);
-    items.push({
-      d: p.d,
-      svg: shadow(a.x, floor, 30 * p.z * (mini / 0.44), (floor - a.y) * 1.6, a.q) + perform(m, t, {
-        skin: SKINS[1 + (i % 6)], eyes: busy > 0.4 ? (["happy", "strain", "happy"] as const)[act] : "open", blink: blinks(t, wrap(cue + 0.35), wrap(cue + 0.72)),
-        lookX: boss, lookY: -0.5 * p.d, walk: t * 5 + i * 0.37, stride: -5 * Math.sin(p.th),
-        armL: 92 + swing + (act === 0 ? 54 : act === 1 ? 40 : 0) * busy, armR: 92 - swing + (act === 0 ? 54 : act === 1 ? 40 : 46) * busy + (act === 2 ? 22 * busy * wave(t, 16) : 0),
-      }),
-    });
+  const way = ring(N);
+  const crowd = N > 6;
+  const mood: Mood = { inner: "#7650c9", outer: "#21124a", floor: "#50309a" };
+  let out = stage(t, { ...mood, floor: undefined }, 214, false);
+  out += circle(128, 122, 104, "#ffffff", `opacity="0.05"`) + circle(128, 122, 74, "#ffffff", `opacity="0.05"`);
+  for (const [x, y, r, p] of [[104, 20, 5, 0], [214, 26, 7, 0.35], [242, 84, 5, 0.7], [14, 92, 5, 0.2], [62, 66, 4, 0.55], [178, 48, 4, 0.85], [236, 146, 4, 0.1], [20, 142, 4, 0.75]] as const) out += twinkle(x, y, r * (0.55 + 0.45 * wave01(t, 2, p)), "#efe6ff");
+  const cloud = tint(mood).floor!;
+  const puffs = (y: number, r: number, off: number, o: number) => `<g opacity="${o}">${Array.from({ length: 7 }, (_, i) => circle(off + i * 46, y + (i % 2) * 5, r, cloud)).join("")}${rect(0, y, 256, 80, cloud)}</g>`;
+  out += puffs(232, 25, -18, 0.45) + puffs(247, 24, 4, 1);
+
+  const items = flock(t, N, way, 0.62);
+  out += orbit(way, 0.38);
+  for (const it of items) if (it.near < 0.5) out += it.svg;
+
+  const s = crowd ? 0.68 : 0.82;
+  const lead: Motion = (u) => ({ x: 126, y: (crowd ? 131 : 153) - 5 * wave(u, 2), s, lean: 5 * wave(u, 2, 0.1), q: 1 + 0.02 * wave(u, 2, 0.25) });
+  const arm = (u: number) => 142 + 14 * wave(u, 2);
+  const tilt = (u: number) => -4 + 30 * wave(u, 2, 0.12);
+  for (let i = 0; i < 4; i++) {
+    const k = wrap(t * 2 + i / 4);
+    out += twinkle(100 + i * 17 + 5 * wave(k, 1), lead(t).y + 3 + k * 24, 6 * Math.sin(k * Math.PI), i % 2 ? "#ffe08a" : "#e6d9ff");
   }
-  items.sort((a, b) => a.d - b.d);
-  out += ellipse(128, cy + 20, 92, 36, "none", `stroke="#ffffff" stroke-width="3" stroke-dasharray="2 11" stroke-linecap="round" opacity="0.4"`);
-  for (const it of items) if (it.d < 0) out += it.svg;
-  // three beats and a flourish
-  const wand = (u: number) => keys(u, [[0.02, 8], [0.12, 36, fling], [0.22, 32], [0.33, -36, fling], [0.44, -30], [0.54, 34, fling], [0.64, 28], [0.74, -42], [0.84, 20, back], [0.94, 8]]);
-  const m: Motion = (u) => {
-    const h = hop(u, 0.66, 0.26, 14, 0.12);
-    const beat = Math.max(kick(u, 0.12, 0.12, 0.04), kick(u, 0.33, 0.12, 0.04), kick(u, 0.54, 0.12, 0.04));
-    return { x: 122, y: 152 - h.h, s: 0.94, q: h.q * (1 - 0.07 * beat), lean: wand(u + 0.02) * 0.11 };
-  };
-  const a = m(t);
-  const ta = 1 + 0.35 * kick(t, 0.8, 0.16, 0.06);
-  const baton = g({ rot: wand(t) }, line(0, 8, 0, -50, "#ffffff", 7) + circle(0, -58, 24 * ta, "#ffd66b", `opacity="0.28"`) + g({ y: -58, rot: 72 * t, sx: ta }, path(softStarPath(20, 9.5), "#ffd66b")));
-  out += shadow(124, cy + 20, 44, 24 + 152 - a.y);
-  out += perform(m, t, { eyes: t > 0.28 && t < 0.62 ? "open" : "happy", lookX: keys(t, [[0.28, 0.6], [0.4, -0.8], [0.52, -0.6], [0.6, 0.7]]), lookY: 0.5, blink: blinks(t, 0.29, 0.45, 0.61), armL: 96 - wand(t - 0.02) * 0.7, armR: 140 + wand(t) * -0.35, holdR: baton, dangle: 10 * hop(t, 0.66, 0.26, 14).v });
-  for (const it of items) if (it.d >= 0) out += it.svg;
-  if (count > TEAM_MAX) out += plus(30, 92);
-  return out;
+  const glow = 1 + 0.12 * wave(t, 4);
+  const baton = g({ rot: tilt(t) }, line(0, 8, 0, -48, "#ffffff", 7) + circle(0, -56, 25 * glow, "#ffd66b", `opacity="0.28"`) + g({ y: -56, rot: 72 * t, sx: glow }, path(softStarPath(20, 9.5), "#ffd66b")));
+  const happy = during(t, 0.52, 0.8, 0.04) > 0.5;
+  const follow = Math.cos(onRing(way.rx, way.ry, t + 0.06));
+  for (let k = 6; k >= 1; k--) {
+    const u = t - k * 0.02;
+    const hand = handAt(lead(u), { armR: arm(u), lean: lead(u).lean, squash: lead(u).q }, 1);
+    const a = (tilt(u) * Math.PI) / 180;
+    out += twinkle(hand.x + Math.sin(a) * 56 * s, hand.y - Math.cos(a) * 56 * s, (9 - k) * s, k % 2 ? "#ffe9a8" : "#ffffff", 1 - k * 0.12);
+  }
+  out += perform(lead, t, { eyes: happy ? "happy" : "open", blink: blinks(t, 0.14, 0.9), lookX: 0.8 * follow, lookY: 0.5, armL: 82 + 18 * wave(t, 2, 0.5), armR: arm(t), holdR: baton, dangle: 5 * wave(t, 2, 0.2) });
+  for (const it of items) if (it.near >= 0.5) out += it.svg;
+  return out + tally(count);
 }
 
 // --- several sessions at once: a Clawd pyramid -----------------------------------
 
 const ROWS: Record<number, number[]> = { 2: [2], 3: [2, 1], 4: [3, 1], 5: [3, 2], 6: [3, 2, 1] };
 
-/** The top one jumps; the landing runs down through the pyramid. A pair high-fives instead. */
-function multi(t: number, count: number): string {
+/** The top one jumps; the landing runs down through the pyramid. A pair high-fives instead. Their subagents circle in the sky behind them. */
+function multi(t: number, count: number, helpers = 0): string {
   const N = Math.min(MULTI_MAX, Math.max(2, count));
-  let out = stage(t, { inner: "#a8437f", outer: "#3a1036", ray: 0.07, floor: "#6b2358" });
+  let out = stage(t, { inner: "#a8437f", outer: "#3a1036", ray: 0.07, floor: "#6b2358" }, 214, !helpers);
+  if (helpers) {
+    const crowd = Math.min(TEAM_MAX, helpers);
+    const way: Ring = { rx: 106, ry: 33, cy: 92, size: crowd <= 4 ? 0.33 : crowd <= 8 ? 0.29 : 0.25 };
+    out += orbit(way, 0.3) + `<g opacity="0.86">${flock(t, crowd, way, 0.6).map((x) => x.svg).join("")}</g>`;
+    // the tasks do their act twice while the helpers go round once
+    t = wrap(t * 2);
+    sec /= 2;
+  }
+  const number = helpers ? tally(helpers, 218) : "";
   const rows = ROWS[N]!;
-  if (N === 2) return out + highFive(t);
+  if (N === 2) return out + highFive(t) + number;
   const s = rows[0] === 3 ? 0.58 : 0.78;
   const gap = 142 * s;
   const HIT = 0.6;
@@ -915,8 +977,8 @@ function multi(t: number, count: number): string {
       });
     }
   });
-  if (count > MULTI_MAX) out += plus(30, 92);
-  return out;
+  if (count > MULTI_MAX) out += helpers ? plus(229, 235) : plus(30, 92);
+  return out + number;
 }
 
 /** Two of them: wind up, leap together, slap hands in the air, bounce apart. */
@@ -948,16 +1010,20 @@ function highFive(t: number): string {
 
 // ---------------------------------------------------------------------------
 
-export type ArtId = Scene | `team-${number}` | `multi-${number}`;
+export type ArtId = Scene | `team-${number}` | `multi-${number}` | `multi-${number}-${number}`;
 
-/** 7 means "more than 6" (with a plus badge). */
+/** One picture per number; the one after the largest, team-13 or multi-7, means "more than that" (with a plus badge). */
 export const teamArt = (count: number): ArtId => `team-${Math.max(1, Math.min(TEAM_MAX + 1, count))}`;
 export const multiArt = (count: number): ArtId => `multi-${Math.max(2, Math.min(MULTI_MAX + 1, count))}`;
+
+/** Several sessions and all their subagents: "multi-3-5". */
+export const crewArt = (tasks: number, helpers: number): ArtId => `multi-${Math.max(2, Math.min(MULTI_MAX + 1, tasks))}-${Math.max(1, Math.min(TEAM_MAX + 1, helpers))}`;
 
 export const ALL_ART: ArtId[] = [
   ...SCENES,
   ...Array.from({ length: TEAM_MAX + 1 }, (_, i) => teamArt(i + 1)),
   ...Array.from({ length: MULTI_MAX }, (_, i) => multiArt(i + 2)),
+  ...Array.from({ length: MULTI_MAX * (TEAM_MAX + 1) }, (_, i) => crewArt(2 + Math.floor(i / (TEAM_MAX + 1)), 1 + (i % (TEAM_MAX + 1)))),
 ];
 
 export const COSTUMES = ["opus", "sonnet", "haiku", "fable"] as const;
@@ -988,7 +1054,7 @@ const TIMING: Record<Scene, [seconds: number, fps: number]> = {
 };
 
 export function timing(id: ArtId): { seconds: number; fps: number } {
-  const [seconds, fps] = id.startsWith("team") ? [4.8, 15] : id.startsWith("multi") ? [3.2, 20] : TIMING[id as Scene];
+  const [seconds, fps] = id.startsWith("team") ? [4.8, 15] : id.startsWith("multi") ? (id.split("-")[2] ? [6, 15] : [3.2, 20]) : TIMING[id as Scene];
   return { seconds, fps };
 }
 
@@ -999,8 +1065,8 @@ export function renderFrame(id: ArtId, t: number, size = 256, th: Theme = "day",
   theme = th;
   sec = timing(id).seconds;
   dress(costume, th === "snow");
-  const [kind, num] = id.split("-");
-  const body = kind === "team" ? team(t, Number(num)) : kind === "multi" ? multi(t, Number(num)) : DRAW[id as Scene](t);
+  const [kind, num, helpers = 0] = id.split("-");
+  const body = kind === "team" ? team(t, Number(num)) : kind === "multi" ? multi(t, Number(num), Number(helpers)) : DRAW[id as Scene](t);
   return svgDoc(size, body + foreground(id, t));
 }
 

@@ -1,21 +1,26 @@
 //! Every state of the card: a picker, the card in the chosen state, and what the user can change for
 //! that state alone.
-use crate::model::{Named, Panel, Preview, State};
+use crate::model::{Named, Panel, Preview, PreviewText, State, Toggle};
 use crate::motion::{self, key};
 use crate::pages::animations::reset;
-use crate::pages::card::{VARIABLES, input};
+use crate::pages::card::{VARIABLES, input, options, tone};
 use crate::replica::{Card, Tip};
 use crate::screen::{Thing, room};
 use crate::states::{Facet, SMALL};
 use crate::ui::{self, Choice};
 use crate::view::{Busycrab, Reset};
-use gpui::{Context, Div, FontWeight, MouseButton, Pixels, Role, SharedString, Window, div, prelude::*, px, rgb};
+use gpui::{
+    App, Context, CursorStyle, Div, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels,
+    Role, ScrollEvent, SharedString, Window, canvas, div, prelude::*, px, rgb,
+};
 use std::rc::Rc;
 
 /// The ground the chosen state stands on: all in it is for this state only.
 const GROUND: u32 = 0x201f1e;
-/// The card and its settings side by side, and the names in the picker.
-const WIDE: Pixels = px(560.);
+/// The card and its settings side by side.
+const WIDE: Pixels = px(600.);
+/// A small picture with some ground around it.
+const SMALL_ROOM: Pixels = px(SMALL + 6.);
 /// How far the words of a state come from the side it is on in the list.
 const WAY: f32 = 10.;
 
@@ -27,13 +32,26 @@ pub fn render(
     cx: &mut Context<Busycrab>,
 ) -> Option<Div> {
     let state = view.state()?;
-    let preview = &panel.preview;
-    let title = ui::heading(&preview.text.preview).text_size(px(13.));
-    let whole = div().flex().flex_col().gap(px(10.)).child(title);
-    let whole = whole.child(picker(view, preview, width, window, cx));
-    Some(whole.child(div().mt(px(4.)).child(stage(view, panel, state, width, window, cx))))
+    let stage = stage(view, panel, state, width, window, cx);
+    Some(div().flex().flex_col().child(stage))
 }
 
+/// What the settings are for: every state, or one of them.
+fn scope(alone: bool, preview: &Preview, window: &mut Window, cx: &mut Context<Busycrab>) -> impl IntoElement + use<> {
+    let choice = Choice::new("scope", 2, Some(alone.into()), window, cx);
+    let items = [("scope-all", &preview.text.all, false), ("scope-one", &preview.text.one, true)];
+    let items = items.into_iter().enumerate().map(|(i, (id, label, one))| {
+        ui::segment(&choice, i, id, label, window, cx)
+            .min_h(px(30.))
+            .px(px(14.))
+            .on_click(cx.listener(move |this, _, window, cx| this.scope(one, window, cx)))
+    });
+    let items = items.collect::<Vec<_>>();
+    let group = choice.group(ui::segments("scope", &preview.text.preview), 1, ui::CHOSEN, ui::CLEAR);
+    div().flex_none().child(group.children(items))
+}
+
+/// The states as small pictures; the name of the chosen one stands above them.
 fn picker(
     view: &Busycrab,
     preview: &Preview,
@@ -42,14 +60,7 @@ fn picker(
     cx: &mut Context<Busycrab>,
 ) -> impl IntoElement + use<> {
     let states = &preview.states;
-    let named = width >= WIDE;
-    // A name may have three lines, but no word is cut. East Asian ones break anywhere.
-    let long = |word: &str| {
-        let length = ui::length(word) * 0.86;
-        if word.chars().any(|c| c > '\u{2e80}') { length / 3. + 12. } else { length }
-    };
-    let word = states.iter().flat_map(|s| s.label.split_whitespace()).map(long).fold(66., f32::max);
-    let columns = if named { (f32::from(width) / (word + 52.)).clamp(3., 7.) as usize } else { 10 };
+    let columns = (f32::from(width + px(6.)) / f32::from(SMALL_ROOM)).floor().clamp(5., 19.) as usize;
     let chosen = states.iter().position(|s| s.id == view.states.id);
     let ids = states.iter().map(|s| s.id.clone()).collect::<Vec<_>>();
     let pick = cx.listener(move |this, at: &usize, window, cx| this.pick(&ids[*at], window, cx));
@@ -80,37 +91,19 @@ fn picker(
                 view.entrance(window, cx).1,
             )
         });
-        let name = div()
-            .min_w_0()
-            .flex_1()
-            .text_size(px(12.))
-            .line_height(px(15.))
-            .text_color(motion::mix(if on { ui::SOFT } else { ui::GREY }, ui::ON_CHOSEN, t))
-            .child(div().pb(px(1.)).line_clamp(3).text_ellipsis().child(state.label.clone()));
         let item = item
             .rounded(px(10.))
-            .p(px(4.))
-            .when(!named, |s| s.p(px(2.)).size(px(SMALL + 6.)))
-            .flex()
-            .items_center()
-            .gap(px(9.))
+            .p(px(3.))
+            .size(SMALL_ROOM)
             .bg(ui::veil(ui::CLEAR, ui::FILL_HOVER, hover * (1. - t)))
             .child(div().relative().flex_none().child(picture).child(marks.draw()).children(above))
-            .when(named, |s| s.min_h(px(44.)).child(name))
-            .when(!named, |s| s.tooltip(move |_, cx| cx.new(|_| Tip(label.clone())).into()))
+            .tooltip(move |_, cx| cx.new(|_| Tip(label.clone())).into())
             .on_click(cx.listener(move |this, _, window, cx| this.pick(&pick, window, cx)));
         hovering(id, &state.art, cx).child(item)
     });
     let items = items.collect::<Vec<_>>();
     let group = div().id("states").role(Role::RadioGroup).aria_label(preview.text.preview.clone());
-    choice
-        .group(
-            group.mx(px(-4.)).grid().grid_cols(columns as u16).gap(px(if named { 2. } else { 0. })),
-            columns,
-            ui::CHOSEN,
-            0,
-        )
-        .children(items)
+    choice.group(group.mx(px(-3.)).flex().flex_wrap(), columns, ui::CHOSEN, 0).children(items)
 }
 
 /// What a small picture of the picker says about its state, each from 0 to 1.
@@ -198,6 +191,7 @@ fn stage(
 ) -> impl IntoElement + use<> {
     let text = &panel.preview.text;
     let inner = width - px(32.);
+    let alone = view.alone();
     let beside = width >= WIDE;
     let left = if beside { px(300.) } else { inner };
     let right = if beside { inner - left - px(24.) } else { inner };
@@ -209,28 +203,30 @@ fn stage(
     let warning = motion::ease(key("state-reset", "armed"), if armed { 1. } else { 0. }, motion::QUICK, window, cx);
     let reset = reset(view, Reset::State, &text.reset, state.custom, warning, window, cx);
     let head = div()
-        .h(px(32.))
+        .min_h(px(32.))
         .flex()
         .items_center()
         .justify_between()
         .gap(px(12.))
-        .child(
-            div()
-                .min_w_0()
-                .flex()
-                .items_center()
-                .gap(px(9.))
-                .opacity(0.25 + 0.75 * t)
-                .child(ui::strong(&state.label).text_size(px(15.)).truncate())
-                .when(current, |s| {
-                    s.child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(ui::GREEN)))
-                        .child(ui::heading(&text.now).flex_none().ml(px(-3.)))
-                }),
-        )
-        .child(reset);
+        .children(panel.preview.general.is_some().then(|| scope(alone, &panel.preview, window, cx)))
+        .children(alone.then_some(reset));
+    let name = div()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(9.))
+        .opacity(0.25 + 0.75 * t)
+        .child(ui::strong(&state.label).truncate())
+        .when(current, |s| {
+            s.child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(ui::GREEN)))
+                .child(ui::heading(&text.now).flex_none().ml(px(-3.)))
+        });
 
     let off = !state.shown.checked;
     let dim = motion::ease(key("preview", "dim"), if off { 1. } else { 0. }, motion::CALM, window, cx);
+    let fresh = motion::flash("opened", view.just_opened(cx), window, cx);
+    let pull = view.pulled().map_or(0., f32::from);
+    let pull = motion::land(key("line", "pull"), pull, view.pulled().is_none(), window, cx);
     let line = state.lines.get(view.states.line).or(state.lines.first()).map_or("", |l| l);
     let (details, own) = (view.typed(&state.text, cx), view.typed(&state.own_line, cx).filter(|t| !t.is_empty()));
     let card = Card {
@@ -242,6 +238,9 @@ fn stage(
         details: details.as_deref().unwrap_or(&state.details),
         line: own.as_deref().unwrap_or(line),
         typed: own.is_some(),
+        toward: view.states.toward,
+        pull,
+        fresh,
         hover: &state.hover,
         badge: &state.badge,
         badge_hover: &state.badge_hover,
@@ -255,74 +254,170 @@ fn stage(
         dim,
         start: Some(view.since()),
     };
-    let card = card.draw(window, cx);
+    let many = state.lines.len() > 1;
+    let card = div()
+        .id("card-lines")
+        .debug_selector(|| "card-lines".into())
+        .when(many, |s| s.cursor(if view.pulled().is_some() { CursorStyle::ClosedHand } else { CursorStyle::OpenHand }))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(|this, event: &MouseDownEvent, _, cx| this.grab_line(event.position.x, cx)),
+        )
+        .on_scroll(rolls(false, cx))
+        .child(card.draw(window, cx))
+        .children(view.pulled().is_some().then(|| pulls(cx)));
     let shown = state.shown.id.clone();
     let shown = ui::switch_row(SharedString::from("state-shown"), &state.shown.label, state.shown.checked, window, cx)
         .on_click(cx.listener(move |this, _, _, cx| this.press(&shown, cx)));
-    let left =
-        div().w(left).flex_none().flex().flex_col().child(card).child(lines(view, state, window, cx)).child(shown);
+    let tone = (!alone).then(|| tone(&panel.tone, window, cx));
+    // In a narrow window the switches come first: they belong to the pages of the card.
+    let (below, last) = if beside { (tone.map(|t| t.mt(px(8.))), None) } else { (None, tone) };
+    let pages = lines(view, &panel.preview.text, state, window, cx);
+    let states = alone.then(|| {
+        let picker = picker(view, &panel.preview, left, window, cx);
+        div().mt(px(8.)).flex().flex_col().gap(px(6.)).child(name).child(picker).child(shown)
+    });
+    let left = div().w(left).flex_none().flex().flex_col().child(card).child(pages).children(states).children(below);
     let come = motion::enter(key(("facet", view.states.facet as usize), "come"), motion::CALM, window, cx);
-    let right = div().w(right).flex_none().flex().flex_col().gap(px(14.)).child(facets(view, panel, window, cx)).child(
-        match view.states.facet {
-            Facet::Words => words(view, state, window, cx),
-            Facet::Parts => parts(state, window, cx),
-            Facet::Picture => looks(view, panel, state, right, window, cx),
-        }
-        .relative()
-        .top(px(6. * (1. - come)))
-        .opacity(0.25 + 0.75 * come)
-        .when(beside, |s| s.min_h(px(236.))),
-    );
+    // What stands above the switches is equally high, so they stay where they are.
+    let above = div().h(px(34.)).flex().flex_col().justify_center();
+    let place = div().w(right).flex_none().flex().flex_col().gap(px(8.));
+    let right = if alone {
+        place.child(above.child(facets(view, panel, window, cx))).child(
+            match view.states.facet {
+                Facet::Words => words(view, state, window, cx),
+                Facet::Parts => parts(view, state, right, window, cx),
+                Facet::Picture => looks(view, panel, state, right, window, cx),
+            }
+            .relative()
+            .top(px(6. * (1. - come)))
+            .opacity(0.25 + 0.75 * come)
+            .when(beside, |s| s.min_h(px(384.))),
+        )
+    } else {
+        place.child(above.child(ui::heading(&text.turns))).child(parts(view, state, right, window, cx))
+    };
     div()
         .id("stage")
         .on_hover(cx.listener(|this, on, _, _| this.over_state(*on)))
         .p(px(16.))
-        .pt(px(10.))
         .rounded(px(14.))
         .bg(rgb(GROUND))
         .flex()
         .flex_col()
-        .gap(px(10.))
+        .gap(px(12.))
         .child(head)
         .child(
             div()
                 .flex()
                 .when(!beside, |s| s.flex_col())
-                .gap(px(if beside { 24. } else { 10. }))
+                .gap(px(if beside { 24. } else { 16. }))
                 .child(left)
-                .child(right),
+                .child(right)
+                .children(last),
         )
 }
 
-/// One dot for each text the second line goes through.
-fn lines(view: &Busycrab, state: &State, window: &mut Window, cx: &mut Context<Busycrab>) -> impl IntoElement + use<> {
+/// Follows the pointer wherever it goes while it holds the line.
+fn pulls(cx: &mut Context<Busycrab>) -> impl IntoElement + use<> {
+    let view = cx.entity();
+    canvas(
+        |_, _, _| {},
+        move |_, (), window, _| {
+            let moves = view.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                if phase.capture() {
+                    let held = event.pressed_button == Some(MouseButton::Left);
+                    moves.update(
+                        cx,
+                        |this, cx| if held { this.pull_line(event.position.x, cx) } else { this.drop_line(cx) },
+                    );
+                }
+            });
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                if phase.capture() && event.button == MouseButton::Left {
+                    view.update(cx, |this, cx| this.drop_line(cx));
+                }
+            });
+        },
+    )
+    .absolute()
+    .inset_0()
+}
+
+fn rolls(upright: bool, cx: &mut Context<Busycrab>) -> impl Fn(&ScrollEvent, &mut Window, &mut App) + use<> {
+    let view = cx.entity();
+    move |event, _, cx| {
+        let by = event.delta.pixel_delta(px(20.));
+        if view.update(cx, |this, cx| this.roll_lines(by, upright, cx)) {
+            cx.stop_propagation();
+        }
+    }
+}
+
+/// The texts the second line goes through: one mark for each, and the way to the next and the last.
+fn lines(
+    view: &Busycrab,
+    text: &PreviewText,
+    state: &State,
+    window: &mut Window,
+    cx: &mut Context<Busycrab>,
+) -> impl IntoElement + use<> {
     let count = state.lines.len();
     let step = cx.listener(|this, at: &usize, _, cx| this.step(*at, cx));
     let choice = Choice::new("lines-of-state", count, Some(view.states.line), window, cx).follows(step);
     let dots = state.lines.iter().enumerate().map(|(i, line)| {
         let id = SharedString::from(format!("line-{i}"));
         let (dot, t, hover) = choice.item(i, id, line, Role::RadioButton, window, cx);
-        dot.h(px(20.))
-            .w(px(12. + 10. * t))
+        // Many of them share the room of a few.
+        let gap = if count > 8 { 8. } else { 12. };
+        let tip = SharedString::from(line.clone());
+        dot.h(px(26.))
+            .w(px(8. + gap + 14. * t))
             .rounded(px(6.))
             .flex()
             .items_center()
             .justify_center()
-            .child(div().w(px(6. + 10. * t)).h(px(6.)).rounded_full().bg(motion::mix(
-                if hover > 0.5 { ui::MUTED } else { 0x55534d },
+            .child(div().w(px(8. + 14. * t)).h(px(8.)).rounded_full().bg(motion::mix(
+                if hover > 0.5 { ui::SOFT } else { 0x6a6861 },
                 ui::ACCENT,
                 t,
             )))
+            .tooltip(move |_, cx| cx.new(|_| Tip(tip.clone())).into())
             .on_click(cx.listener(move |this, _, _, cx| this.step(i, cx)))
     });
     let dots = dots.collect::<Vec<_>>();
-    let row = div().id("lines-of-state").role(Role::RadioGroup).h(px(28.)).flex().items_center().justify_center();
-    choice.keys(row, 1).when(count > 1, |s| s.children(dots))
+    let mut arrow = |id: &'static str, label: &str, sign: &'static str, next: bool| {
+        let (button, hover) = ui::press(id, Role::Button, window, cx);
+        button
+            .aria_label(label.to_owned())
+            .flex_none()
+            .size(px(28.))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(ui::veil(ui::FILL_HOVER, 0xffffff2e, hover))
+            .child(div().font_family(ui::SYMBOLS).text_size(px(17.)).line_height(px(17.)).pb(px(3.)).child(sign))
+            .on_click(cx.listener(move |this, _, _, cx| this.turn_page(next, cx)))
+    };
+    let (back, next) = (arrow("line-back", &text.back, "‹", false), arrow("line-next", &text.next, "›", true));
+    let row = div().id("lines-of-state").role(Role::RadioGroup).aria_label(text.turns.clone());
+    let row = choice.keys(row.flex_1().flex().items_center().justify_center(), 1).children(dots);
+    div()
+        .id("line-pages")
+        .debug_selector(|| "line-pages".into())
+        .h(px(44.))
+        .flex()
+        .items_center()
+        .justify_between()
+        .on_scroll(rolls(true, cx))
+        .when(count > 1, |s| s.child(back).child(row).child(next))
 }
 
 fn facets(view: &Busycrab, panel: &Panel, window: &mut Window, cx: &mut Context<Busycrab>) -> impl IntoElement + use<> {
     let text = &panel.preview.text;
-    let all = [(Facet::Words, &text.text), (Facet::Parts, &text.parts), (Facet::Picture, &text.picture)];
+    let all = [(Facet::Parts, &text.parts), (Facet::Words, &text.text), (Facet::Picture, &text.picture)];
     let chosen = all.iter().position(|(facet, _)| *facet == view.states.facet);
     let choice = Choice::new("facets", all.len(), chosen, window, cx);
     let items = all.iter().enumerate().map(|(i, (facet, label))| {
@@ -382,16 +477,12 @@ fn words(view: &Busycrab, state: &State, window: &mut Window, cx: &mut Context<B
     div().flex().flex_col().gap(px(12.)).child(fields).child(names)
 }
 
-fn parts(state: &State, window: &mut Window, cx: &mut Context<Busycrab>) -> Div {
-    let tiles = state.parts.iter().map(|toggle| {
-        let id = toggle.id.clone();
-        // The same control for every state, so a change of the state is seen in it.
-        let name = id.rsplit(':').next().unwrap_or_default().to_owned();
-        ui::tile(SharedString::from(format!("part-{name}")), &toggle.label, toggle.checked, window, cx)
-            .on_click(cx.listener(move |this, _, _, cx| this.press(&id, cx)))
-    });
-    let tiles = tiles.collect::<Vec<_>>();
-    div().child(div().grid().grid_cols(2).gap(px(6.)).children(tiles))
+/// The bar beside a row stands where the card is right now.
+fn parts(view: &Busycrab, state: &State, width: Pixels, window: &mut Window, cx: &mut Context<Busycrab>) -> Div {
+    // The same control for every state, so a change of the state is seen in it.
+    let name = |toggle: &Toggle| format!("part-{}", toggle.id.rsplit(':').next().unwrap_or_default()).into();
+    let line = view.states.line;
+    options(&state.parts, width, name, |t| t.checked && t.at == Some(line), window, cx)
 }
 
 fn looks(

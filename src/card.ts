@@ -1,27 +1,34 @@
 // A snapshot of what Claude is doing → the Discord card. Pure functions.
-import type { Snapshot } from "./claude/sessions.ts";
+import type { LiveSession, Snapshot } from "./claude/sessions.ts";
 import type { Usage } from "./claude/usage.ts";
 import type { Party } from "./celebrate.ts";
 import { type Config, DEFAULTS } from "./config.ts";
 import { rankOf } from "./rank.ts";
 import { isQuiet, type Part, PARTS, partsOf, type StateId } from "./states.ts";
-import { fill, tongue } from "./i18n.ts";
+import { fill, type Tongue, tongue } from "./i18n.ts";
 import type { DiscordActivity } from "./discord/activity.ts";
 import type { Progress } from "./claude/transcript.ts";
 import type { Costume } from "./render/clawd.ts";
-import { type ArtId, artPath, multiArt, type Scene, teamArt, type Theme } from "./render/scenes.ts";
+import { type ArtId, artPath, crewArt, multiArt, type Scene, teamArt, type Theme } from "./render/scenes.ts";
 
 export interface Card {
   state: StateId;
   art: ArtId;
   details: string;
   lines: string[];
-  hover: string;
+  /** Tooltip of the picture, the most important row first. */
+  hover: Row[];
   start: number | null;
   costume: Costume | null;
   /** Fixed background for this state; null follows the clock. */
   theme?: Theme | null;
   progress?: Progress | null;
+}
+
+interface Row {
+  text: string;
+  /** Number of sessions it stands for. */
+  n: number;
 }
 
 const EMOJI: Record<Scene, string> = { idle: "💤", thinking: "💭", writing: "✍️", coding: "⌨️", terminal: "🖥️", testing: "🧪", building: "🏗️", installing: "📦", record: "🏆", streak: "🔥", reading: "🔍", web: "🌐", shipping: "🚀", tools: "🧰", waiting: "✋", done: "✨", error: "🌧️" };
@@ -61,9 +68,16 @@ export function bar(p: Progress): string {
   return "▰".repeat(full) + "▱".repeat(cells - full);
 }
 
-/** The progress line takes every second turn. */
 export const isBar = (line: string): boolean => /^[▰▱]/.test(line);
-const interleave = (key: string | null, lines: string[]): string[] => (!key ? lines : lines.length ? lines.flatMap((l) => [key, l]) : [key]);
+/** The steps and the other sessions matter most right now, so one of them takes every second turn. */
+function interleave(steps: string | null, others: string[], lines: string[]): string[] {
+  const pins = steps ? [steps, ...others] : others;
+  if (!pins.length) return lines;
+  return Array.from({ length: Math.max(pins.length, lines.length) }, (_, i) => {
+    const turn = [pins[i % pins.length]!, lines[i]].filter((x) => x !== undefined);
+    return steps ? turn : turn.reverse();
+  }).flat();
+}
 
 /** Path under art/ of the card's animation. */
 export const artOf = (cfg: Config, card: Card, now: number): string => artPath(card.art, themeOf(cfg, card, now), card.costume);
@@ -130,10 +144,24 @@ interface Raw {
   title: string;
   /** First line, given the parts that are on. */
   first: (on: Record<Part, boolean>) => string;
-  hover: (name: string, named: boolean) => string;
+  hover: (name: string, named: boolean) => string | Row[];
   model: string | null;
   start: number;
   progress?: Progress | null;
+  /** Lines about the sessions that the card is not about. */
+  others?: string[];
+  /** All sessions and all their agents, when agents work while there are several sessions. */
+  crew?: { tasks: number; helpers: number } | undefined;
+}
+
+/** One row for each session, the one with the most agents first: "Opus 5.6 → 32 subagents", "2× Sonnet 5.6 · Writing code". */
+function rowsOf(L: Tongue, sessions: LiveSession[], named: boolean): Row[] {
+  const rows = new Map<string, number>();
+  for (const s of sessions.toSorted((a, b) => b.agents.length - a.agents.length)) {
+    const text = `${named ? modelName(s.model) : "Claude"} ${s.agents.length ? `→ ${L.plural(L.t.agents, s.agents.length)}` : `· ${L.t.scene[s.scene]}`}`;
+    rows.set(text, (rows.get(text) ?? 0) + 1);
+  }
+  return [...rows].map(([text, n]) => ({ text: n > 1 ? `${n}× ${text}` : text, n }));
 }
 
 function finish(cfg: Config, raw: Raw, usage: Usage | null, lastModel: string | null): Card {
@@ -147,14 +175,15 @@ function finish(cfg: Config, raw: Raw, usage: Usage | null, lastModel: string | 
   // without the model the first line may only repeat the card's title
   if (first && !(first === "Claude" && lines.length)) lines.unshift(first);
   const steps = on.showProgress && raw.progress ? `${bar(raw.progress)} ${fill(t.steps, { done: raw.progress.done, total: raw.progress.total })}` : null;
+  const hover = raw.hover(on.showModel ? modelName(model) : "Claude", on.showModel);
   const kind = look.art ?? state;
   const count = kind === state ? (raw.n ?? 1) : 3;
   return {
     state,
-    art: kind === "team" ? teamArt(count) : kind === "multi" ? multiArt(count) : kind,
+    art: kind === "team" ? (kind === state && raw.crew ? crewArt(raw.crew.tasks, raw.crew.helpers) : teamArt(count)) : kind === "multi" ? multiArt(count) : kind,
     details: (cfg.texts[state] ? fill(cfg.texts[state], { ...values, n: raw.n ?? 1 }) : raw.title).slice(0, 128),
-    lines: interleave(steps, lines),
-    hover: raw.hover(on.showModel ? modelName(model) : "Claude", on.showModel),
+    lines: interleave(steps, raw.others ?? [], lines),
+    hover: typeof hover === "string" ? [{ text: hover, n: 1 }] : hover,
     start: raw.start,
     costume: look.costume === "none" ? null : (look.costume ?? costumeFor(cfg, model)),
     theme: look.theme ?? null,
@@ -195,38 +224,47 @@ function observe(cfg: Config, snap: Snapshot, usage: Usage | null, appStart: num
   }
 
   const since = cfg.elapsedFrom === "app" ? start : Math.min(...act.map((s) => s.since));
-  const agents = act.flatMap((s) => s.agents);
+  // the timer of the card usually counts from when Claude was opened, so the tooltip says how long the task takes
+  const minutes = act.length === 1 && cfg.elapsedFrom === "app" ? Math.floor((now - act[0]!.since) / 60_000) : 0;
+  const rows = (first: string, named: boolean): Row[] => {
+    if (act.length > 1) return rowsOf(L, act, named);
+    return [{ text: first, n: 1 }, ...(minutes > 0 ? [{ text: fill(t.task, { t: L.duration(minutes) }), n: 0 }] : [])];
+  };
+  const project = (on: Record<Part, boolean>, s: LiveSession) => (on.showProject ? ` · ${s.project}` : "");
+
+  // the session with the most agents owns the card; of two equal ones, the older task
+  const lead = act.filter((s) => s.agents.length && s.scene !== "waiting").sort((a, b) => b.agents.length - a.agents.length || a.since - b.since)[0];
+  if (lead) {
+    const n = lead.agents.length;
+    const rest = act.filter((s) => s !== lead);
+    const busy = rest.filter((s) => s.scene !== "waiting");
+    const helpers = busy.flatMap((s) => s.agents).length;
+    const others: string[] = [];
+    if (busy.length) others.push(L.plural(t.sessions, busy.length, `+${busy.length}`) + (helpers ? ` · ${L.plural(t.agents, helpers)}` : ""));
+    if (rest.length > busy.length) others.push(L.plural(t.asking, rest.length - busy.length));
+    return { state: "team", n, title: mark("🪄") + L.plural(t.team, n), first: (on) => `${on.showModel ? `${modelName(lead.model)} → ${tally(lead.agents, true)}` : `Claude → ${L.plural(t.agents, n)}`}${project(on, lead)}`, hover: (name, named) => rows(`${name} → ${L.plural(t.agents, n)}`, named), model: lead.model, start: cfg.elapsedFrom === "app" ? start : lead.since, progress: lead.progress, others, crew: rest.length ? { tasks: act.length, helpers: act.flatMap((s) => s.agents).length } : undefined };
+  }
   const waiting = act.find((s) => s.scene === "waiting");
   if (waiting) {
     const more = act.length > 1 ? ` · ${L.plural(t.sessions, act.length)}` : "";
-    const project = act.length === 1 ? ` · ${waiting.project}` : "";
-    return { state: "waiting", title: title("waiting"), first: (on) => (on.showModel ? modelName(waiting.model) : "Claude") + (on.showProject ? project : "") + more, hover: (name) => `${name} · ${t.scene.waiting}`, model: waiting.model, start: since, progress: waiting.progress };
+    return { state: "waiting", title: title("waiting"), first: (on) => (on.showModel ? modelName(waiting.model) : "Claude") + (act.length === 1 ? project(on, waiting) : "") + more, hover: (name, named) => rows(name, named), model: waiting.model, start: since, progress: waiting.progress };
   }
   if (act.length > 1) {
-    const line = (named: boolean) => {
-      const team = named ? tally(act.map((s) => s.model)) : L.plural(t.sessions, act.length);
-      return agents.length ? `${team} + ${L.plural(t.agents, agents.length)}` : team;
-    };
-    return { state: "multi", n: act.length, title: mark("🎪") + L.plural(t.multi, act.length), first: (on) => line(on.showModel), hover: (_, named) => (cfg.tone !== "plain" ? fill(t.trenchcoat, { n: act.length }) : line(named)), model: act[0]!.model, start: since };
+    return { state: "multi", n: act.length, title: mark("🎪") + L.plural(t.multi, act.length), first: (on) => (on.showModel ? tally(act.map((s) => s.model)) : L.plural(t.sessions, act.length)), hover: (_, named) => (cfg.tone !== "plain" ? fill(t.trenchcoat, { n: act.length }) : rows("", named)), model: act[0]!.model, start: since };
   }
   const s = act[0]!;
-  const project = (on: Record<Part, boolean>) => (on.showProject ? ` · ${s.project}` : "");
-  if (agents.length) {
-    const team = L.plural(t.team, agents.length);
-    return { state: "team", n: agents.length, title: mark("🪄") + team, first: (on) => `${on.showModel ? `${modelName(s.model)} → ${tally(agents, true)}` : `Claude → ${L.plural(t.agents, agents.length)}`}${project(on)}`, hover: (name) => `${name} · ${team}`, model: s.model, start: since, progress: s.progress };
-  }
   // the thinking text changes every 45 seconds; every third one is the plain "Thinking"
   const beat = Math.floor(now / 45_000);
   const muse = (beat - Math.floor(beat / 3) - 1) % MUSING_EMOJI.length;
   const musing = cfg.tone === "playful" && s.scene === "thinking" && beat % 3;
-  return { state: s.scene, title: musing ? `${MUSING_EMOJI[muse]} ${t.musing[muse]}` : title(s.scene), first: (on) => (on.showModel ? modelName(s.model) : "Claude") + project(on), hover: (name) => `${name} · ${t.scene[s.scene]}`, model: s.model, start: since, progress: s.progress };
+  return { state: s.scene, title: musing ? `${MUSING_EMOJI[muse]} ${t.musing[muse]}` : title(s.scene), first: (on) => (on.showModel ? modelName(s.model) : "Claude") + project(on, s), hover: rows, model: s.model, start: since, progress: s.progress };
 }
 
 /** Real numbers where there are any, so the preview shows every line that is on. */
 function sampleUsage(u: Usage | null): Usage {
   const l = u?.last24;
   return {
-    month: u?.month || 1.2e9, today: u?.today || 6.4e7, output: u?.output ?? 0, cachedPct: u?.cachedPct || 96, record: u?.record ?? 0, total: u?.total || 1.2e9,
+    month: u?.month || 1.2e9, today: u?.today || 6.4e7, output: u?.output ?? 0, record: u?.record ?? 0, total: u?.total || 1.2e9,
     streak: (u?.streak ?? 0) >= 3 ? u!.streak : 7,
     last24: { tokens: l?.tokens || 6.4e7, cost: (l?.cost ?? 0) >= 0.01 ? l!.cost : 42, minutes: (l?.minutes ?? 0) >= 5 ? l!.minutes : 215, added: l?.added || (l?.removed ? 0 : 1240), removed: l?.removed || (l?.added ? 0 : 310) },
   };
@@ -238,7 +276,7 @@ export function sample(cfg: Config, id: StateId, usage: Usage | null, model: str
   const m = model ?? "claude-opus-5-6";
   const party = id === "record" || id === "streak" ? id : null;
   const still = id === "idle" || id === "done" || id === "error";
-  const one = { id: "a", active: !still, scene: party || id === "team" || id === "multi" || still ? ("coding" as const) : id, model: m, since: now, agents: id === "team" ? Array<string>(3).fill("claude-sonnet-5-6") : [], project: "my-app", progress: { done: 3, total: 5 } };
+  const one = { id: "a", active: !still, scene: party || id === "team" || id === "multi" || still ? ("coding" as const) : id, model: m, since: now - 12 * 60_000, agents: id === "team" ? Array<string>(3).fill("claude-sonnet-5-6") : [], project: "my-app", progress: { done: 3, total: 5 } };
   const snap: Snapshot = { sessions: id === "multi" ? [one, { ...one, id: "b" }, { ...one, id: "c", model: "claude-sonnet-5-6" }] : [one], firstStart: now, outcome: id === "done" || id === "error" ? { kind: id, at: now, model: m } : null, lastModel: m };
   const { off: _, ...look } = cfg.states[id] ?? {};
   const shown: Config = { ...cfg, showIdle: true, celebrate: true, states: { [id]: look } };
@@ -254,8 +292,11 @@ export function artUrl(cfg: Config, id: ArtId | "badge" | `rank-${number}`, them
   return `${(cfg.artBaseUrl || DEFAULTS.artBaseUrl).replace(/\/+$/, "")}/${path}?v=${encodeURIComponent(cfg.artVersion)}`;
 }
 
+/** Discord takes no more. */
+const MAX_TOOLTIP = 128;
+
 /**
- * The picture's tooltip continues with the tokens of the last 24 hours and what they would cost on the API.
+ * The picture's tooltip: the sessions, as many as fit, then the tokens of the last 24 hours and what they would cost on the API.
  * Discord wraps at about 30 characters and may turn a line break into a space, so no-break spaces hold each line together.
  */
 function hoverText(cfg: Config, { hover, state }: Card, usage: Usage | null): string {
@@ -266,9 +307,15 @@ function hoverText(cfg: Config, { hover, state }: Card, usage: Usage | null): st
     last && (asked?.showTokens ?? cfg.showTokens) && last.tokens > 0 ? `${L.compact(last.tokens).text} ${L.t.tokens}` : "",
     last && (asked?.showCost ?? cfg.showCost) && last.cost >= 0.01 ? `≈${L.usd(last.cost)} API` : "",
   ].filter(Boolean);
-  const glue = (s: string): string => s.replaceAll(" ", "\u00a0");
-  if (!spent.length) return hover;
-  return [hover, spent.join(" · "), L.t.last24].map(glue).join("\n").slice(0, 128);
+  const tail = spent.length ? [spent.join(" · "), L.t.last24] : [];
+  const text = (k: number): string => {
+    const rest = hover.slice(k).reduce((n, row) => n + row.n, 0);
+    const lines = [...hover.slice(0, k).map((row) => row.text), ...(rest ? [L.plural(L.t.sessions, rest, `+${rest}`)] : []), ...tail];
+    return lines.map((line) => line.replaceAll(" ", "\u00a0")).join("\n");
+  };
+  let k = hover.length;
+  while (k > 1 && text(k).length > MAX_TOOLTIP) k--;
+  return text(k).slice(0, MAX_TOOLTIP);
 }
 
 export function toActivity(cfg: Config, card: Card, usage: Usage | null, now: number): DiscordActivity {
@@ -276,15 +323,15 @@ export function toActivity(cfg: Config, card: Card, usage: Usage | null, now: nu
   const t = L.t;
   const i = cfg.rotateSec > 0 ? Math.floor(now / (cfg.rotateSec * 1000)) % card.lines.length : 0;
   const level = usage && cfg.showRank ? rankOf(usage.total).level : null;
-  const badge = level !== null ? `${t.ranks[level]} · ${L.compact(usage!.total).text} ${t.tokens}` : usage && cfg.showTokens ? `${L.compact(usage.month).text} ${t.tokens} · ${t.month} · ${fill(t.cached, { p: L.percent(usage.cachedPct) })}` : cfg.appName;
   const a: DiscordActivity = {
     name: cfg.appName,
     type: 0,
     status_display_type: ({ name: 0, state: 1, details: 2 } as const)[cfg.statusDisplay],
     details: card.details,
     state: card.lines[i],
-    assets: { large_image: artUrl(cfg, card.art, themeOf(cfg, card, now), card.costume), large_text: hoverText(cfg, card, usage), small_image: artUrl(cfg, level === null ? "badge" : `rank-${level}`), small_text: badge },
+    assets: { large_image: artUrl(cfg, card.art, themeOf(cfg, card, now), card.costume), large_text: hoverText(cfg, card, usage) },
   };
+  if (level !== null) Object.assign(a.assets!, { small_image: artUrl(cfg, `rank-${level}`), small_text: `${t.ranks[level]} · ${L.compact(usage!.total).text} ${t.tokens}` });
   if (card.start) a.timestamps = { start: card.start };
   if (cfg.buttons.length) a.buttons = cfg.buttons;
   return a;

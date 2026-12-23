@@ -21,8 +21,6 @@ const KINDS = {
   numbers: { place: "side", small: true, halves: true },
   rank: { place: "side", small: true, halves: true },
   preview: { place: "card" },
-  lines: { place: "card" },
-  tone: { place: "card", halves: true },
   look: { place: "card", halves: true },
   title: { place: "card", halves: true },
   own: { place: "card", halves: true },

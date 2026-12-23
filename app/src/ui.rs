@@ -333,48 +333,6 @@ pub fn chip(id: impl Into<ElementId>, label: &str, on: bool, window: &mut Window
         .child(div().relative().child(label.to_owned()))
 }
 
-/// A quiet box for something that is on or off, with a mark that pops in at its end.
-pub fn tile(id: impl Into<ElementId>, label: &str, on: bool, window: &mut Window, cx: &mut App) -> Stateful<Div> {
-    let id = id.into();
-    let t = motion::flip(key(id.clone(), "on"), on, window, cx);
-    let (tile, hover) = press(id, Role::Button, window, cx);
-    let mark = div()
-        .flex_none()
-        .size(px(16.))
-        .relative()
-        .rounded_full()
-        .bg(veil(0xffffff14, 0xffffff28, hover))
-        .child(div().absolute().inset(px(8. * (1. - t))).rounded_full().bg(rgb(ACCENT)).opacity(t.clamp(0., 1.)))
-        .child(
-            strong("✓")
-                .font_family(SYMBOLS)
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(10.))
-                .line_height(px(16.))
-                .text_color(rgb(BACK))
-                .opacity((t * 2. - 1.).clamp(0., 1.)),
-        );
-    tile.aria_label(label.to_owned())
-        .aria_toggled(toggled(on))
-        .min_h(px(38.))
-        .pl(px(12.))
-        .pr(px(10.))
-        .py(px(5.))
-        .rounded(px(9.))
-        .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(8.))
-        .bg(veil(FILL, FILL_STRONG, hover))
-        .text_color(motion::mix(MUTED, TEXT, t))
-        .child(div().min_w_0().child(label.to_owned()))
-        .child(mark)
-}
-
 /// One item of a `Choice` in a row or a grid.
 pub fn segment(
     choice: &Choice,
@@ -453,6 +411,71 @@ pub fn switch_row(id: impl Into<ElementId>, label: &str, on: bool, window: &mut 
         .gap(px(16.))
         .bg(veil(CLEAR, FILL_HOVER, hover))
         .child(div().min_w_0().child(label.to_owned()))
+        .child(track(id, on, hover, window, cx))
+}
+
+/// The box that holds the rows of one group.
+pub fn sheet() -> Div {
+    div().flex().flex_col().rounded(px(11.)).bg(rgba(FILL)).overflow_hidden()
+}
+
+/// What a row of a sheet says: its name and what it does.
+pub fn said(label: &str, note: &str, bright: Rgba, soft: Rgba) -> Div {
+    let note = (!note.is_empty()).then(|| {
+        div()
+            .text_size(px(12.))
+            .line_height(px(16.))
+            .text_color(soft)
+            .line_clamp(2)
+            .text_ellipsis()
+            .child(note.to_owned())
+    });
+    div().flex_1().min_w_0().line_height(px(18.)).text_color(bright).child(label.to_owned()).children(note)
+}
+
+/// Between two rows of a sheet.
+pub fn hairline() -> Div {
+    div().absolute().top(px(-1.)).left(px(11.)).right(px(11.)).h(px(1.)).bg(rgba(0xffffff0f))
+}
+
+/// A row of a sheet that works as one switch. `lit`: from 0 to 1 while the card shows what it is about.
+pub fn option(
+    id: impl Into<ElementId>,
+    toggle: &crate::model::Toggle,
+    first: bool,
+    lit: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let id = id.into();
+    let on = toggle.checked;
+    let t = motion::ease(key(id.clone(), "bright"), if on { 1. } else { 0. }, motion::QUICK, window, cx);
+    let (row, hover) = press(id.clone(), Role::Switch, window, cx);
+    row.aria_label(format!("{}: {}", toggle.label, toggle.note))
+        .aria_toggled(toggled(on))
+        .min_h(px(48.))
+        .px(px(11.))
+        .py(px(6.))
+        .rounded(px(9.))
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .bg(veil(CLEAR, FILL_HOVER, hover))
+        .when(!first, |s| s.child(hairline()))
+        .when(lit > 0., |s| {
+            s.child(
+                div()
+                    .absolute()
+                    .left(px(1.))
+                    .top(px(12.))
+                    .bottom(px(12.))
+                    .w(px(3.))
+                    .rounded_full()
+                    .bg(rgb(ACCENT))
+                    .opacity(lit),
+            )
+        })
+        .child(said(&toggle.label, &toggle.note, motion::mix(OFF, TEXT, t), rgb(MUTED)))
         .child(track(id, on, hover, window, cx))
 }
 

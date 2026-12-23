@@ -16,7 +16,7 @@ import { type Config, DEFAULTS, mergeConfig } from "../src/config.ts";
 import { Steady } from "../src/daemon.ts";
 import { LANGS, LOCALES, systemLang, Tongue } from "../src/i18n.ts";
 import { autostartEnabled, isHidden, panelFor, patchFor, setAutostart } from "../src/menu.ts";
-import { ALL_ART, renderFrame, THEMES } from "../src/render/scenes.ts";
+import { ALL_ART, onRing, renderFrame, ring, TEAM_MAX, THEMES } from "../src/render/scenes.ts";
 
 const tmp = () => mkdtempSync(join(tmpdir(), "crpc-"));
 const now = new Date(2026, 5, 10, 14).getTime();
@@ -28,7 +28,7 @@ const result = (id: string, ms = now) => JSON.stringify({ type: "user", timestam
 
 const session = (o: Partial<LiveSession> = {}): LiveSession => ({ id: "a", active: true, scene: "coding", model: "claude-opus-5-6", since: now - 5000, agents: [], project: "secret-project", progress: null, ...o });
 const snap = (sessions: LiveSession[], o: Partial<Snapshot> = {}): Snapshot => ({ sessions, firstStart: now - 1e6, outcome: null, lastModel: "claude-opus-5-6", ...o });
-const usage: Usage = { month: 5.32e9, today: 4.43e8, output: 1, cachedPct: 98, streak: 12, record: 1.1e9, total: 2.33e10, last24: { tokens: 4.43e8, cost: 412.4, minutes: 380, added: 1204, removed: 310 } };
+const usage: Usage = { month: 5.32e9, today: 4.43e8, output: 1, streak: 12, record: 1.1e9, total: 2.33e10, last24: { tokens: 4.43e8, cost: 412.4, minutes: 380, added: 1204, removed: 310 } };
 
 const TR_CFG: Config = { ...DEFAULTS, lang: "tr", cardLang: "tr", tone: "playful" };
 
@@ -253,6 +253,55 @@ test("card: one task, team, several, waiting, idle, closed", () => {
   assert.equal(d(snap([session()]), { ...TR_CFG, elapsedFrom: "work" })!.start, now - 5000);
 });
 
+test("the session with the most agents owns the card, the others share a line", () => {
+  const crew = (n: number, model = "claude-sonnet-5-6") => Array<string>(n).fill(model);
+  const d = (s: LiveSession[], cfg = TR_CFG) => decide(cfg, snap(s), usage, now, now)!;
+  const small = session({ id: "s", agents: crew(3) });
+  const big = session({ id: "b", agents: crew(32) });
+  for (const order of [[small, big], [big, small]]) {
+    const card = d(order);
+    assert.deepEqual([card.state, card.art, card.details], ["team", "multi-2-13", "🪄 32 ajanı yönetiyor"]);
+    assert.deepEqual(card.lines.slice(0, 4), ["Opus 5.6 → 32 Sonnet", "+1 oturum · 3 alt ajan", "⚡ 443 milyon token · ≈$412 · son 24 saat", "+1 oturum · 3 alt ajan"]);
+  }
+  assert.equal(d([session(), session({ agents: crew(2) })]).lines[1], "+1 oturum");
+  // the steps are those of the big one, and take turns with the others
+  assert.deepEqual(d([small, { ...big, progress: { done: 1, total: 2 } }]).lines.slice(0, 5), ["▰▱ 1/2 adım", "Opus 5.6 → 32 Sonnet", "+1 oturum · 3 alt ajan", "⚡ 443 milyon token · ≈$412 · son 24 saat", "▰▱ 1/2 adım"]);
+  // nothing else on the card: both lines still get their turn
+  const bare = { ...TR_CFG, showTokens: false, showCost: false, showTime: false, showLines: false, showStreak: false };
+  assert.deepEqual(d([small, { ...big, progress: { done: 1, total: 2 } }], bare).lines, ["▰▱ 1/2 adım", "Opus 5.6 → 32 Sonnet", "+1 oturum · 3 alt ajan"]);
+  // the picture has every task and all agents, the title is about the big one
+  const art = (...s: LiveSession[]) => d(s).art;
+  assert.equal(art(small, session({ agents: crew(2) }), session()), "multi-3-5");
+  assert.equal(art(small, session({ scene: "waiting" })), "multi-2-3");
+  assert.equal(art(small), "team-3");
+  assert.equal(decide({ ...TR_CFG, states: { team: { art: "coding" } } }, snap([small, big]), usage, now, now)!.art, "coding", "the user's choice wins");
+  // without agents nobody is bigger
+  assert.equal(d([session(), session()]).state, "multi");
+});
+
+test("a session that waits for an answer does not cover agents at work", () => {
+  const asks = session({ scene: "waiting" });
+  const works = session({ agents: [null, null] });
+  const d = (...s: LiveSession[]) => decide(TR_CFG, snap(s), usage, now, now)!;
+  assert.deepEqual([d(asks, works).state, d(asks, works).lines[1]], ["team", "1 oturum benden cevap bekliyor"]);
+  const all = d(asks, works, session()).lines;
+  assert.deepEqual([all[1], all[3]], ["+1 oturum", "1 oturum benden cevap bekliyor"]);
+  assert.equal(d(asks, session()).state, "waiting");
+  assert.equal(d({ ...works, scene: "waiting" }).state, "waiting");
+  assert.equal(d({ ...works, scene: "waiting" }, session()).state, "waiting");
+});
+
+test("rank badge: off by default, a switch brings it back", () => {
+  const assets = (cfg: Config) => toActivity(cfg, decide(cfg, snap([session()]), usage, now, now)!, usage, now).assets!;
+  assert.deepEqual([assets(DEFAULTS).small_image, assets(DEFAULTS).small_text], [undefined, undefined]);
+  const on = mergeConfig({ ...DEFAULTS, ...patchFor("showRank", DEFAULTS, now) });
+  assert.match(assets(on).small_image!, /\/rank-3\.png/);
+  assert.equal(assets(on).small_text, "Master · 23.3B tokens");
+  const ui = (cfg: Config) => panelFor(cfg, { now, connected: true, user: null, card: null, usage, autostart: true });
+  assert.deepEqual(ui({ ...DEFAULTS, lang: "tr" }).look.items.find((x) => x.id === "showRank"), { id: "showRank", label: "Rütbe", checked: false, note: "Resmin köşesinde bir rozet" });
+  assert.deepEqual([ui(DEFAULTS).preview.states[0]!.badge, ui(on).preview.states[0]!.badge], ["", "rank-3.png"]);
+});
+
 test("the project name stays off the card by default", () => {
   const card = decide(TR_CFG, snap([session()]), usage, now, now)!;
   assert.ok(!JSON.stringify(toActivity(TR_CFG, card, usage, now)).includes("secret-project"));
@@ -265,7 +314,7 @@ test("names, picture addresses and merging of settings", () => {
   assert.equal(new Tongue("tr").compact(27_700_000).text, "27,7 milyon");
   assert.equal(new Tongue("en").compact(27_700_000).text, "27.7M");
   for (const id of ALL_ART) assert.ok(artUrl({ ...TR_CFG, artBaseUrl: "" }, id).startsWith(DEFAULTS.artBaseUrl));
-  assert.equal(artUrl({ ...TR_CFG, artBaseUrl: "https://x.y/a/" }, "team-7"), "https://x.y/a/day/team-7.gif?v=3");
+  assert.equal(artUrl({ ...TR_CFG, artBaseUrl: "https://x.y/a/" }, "team-7"), "https://x.y/a/day/team-7.gif?v=5");
   const c = mergeConfig({ lang: "xx", rotateSec: "5", showProject: true, yok: 1 });
   assert.deepEqual([c.lang, c.rotateSec, c.showProject], ["auto", 20, true]);
 });
@@ -279,7 +328,6 @@ test("usage: repeats count once, appending is incremental, the cache resumes", a
   const s = new UsageScanner(root, cache);
   await s.scan(now);
   assert.equal(s.summary(now)!.month, 105);
-  assert.equal(s.summary(now)!.cachedPct, 90);
   assert.equal(s.summary(now)!.streak, 1);
   const s2 = new UsageScanner(root, cache);
   appendFileSync(join(root, "a.jsonl"), asst([], now, {}, u).replace("msg_1", "msg_2"));
@@ -288,7 +336,7 @@ test("usage: repeats count once, appending is incremental, the cache resumes", a
 });
 
 test("quick tool changes do not flicker, urgent states do not wait", () => {
-  const card = (art: Card["art"]): Card => ({ state: art as Card["state"], art, details: art, lines: [art], hover: "", start: 0, costume: null });
+  const card = (art: Card["art"]): Card => ({ state: art as Card["state"], art, details: art, lines: [art], hover: [], start: 0, costume: null });
   const s = new Steady();
   assert.equal(s.pick(card("coding"), 0).art, "coding");
   assert.equal(s.pick(card("terminal"), 1000).art, "coding");
@@ -342,7 +390,7 @@ test("themes follow the clock and the date", () => {
 });
 
 test("panel: hiding, snoozing, statistics and settings", () => {
-  const c = { ...TR_CFG };
+  const c = { ...TR_CFG, showRank: true };
   const card = decide(c, snap([session({ progress: { done: 2, total: 5 } })]), usage, now, now);
   const ui = (x = c) => panelFor(x, { now, connected: true, user: "ada", card, usage, autostart: true });
   assert.deepEqual([ui().summary, ui().details, ui().line, ui().art], ["Kod yazıyor", "Kod yazıyor", "Opus 5.6", "day/coding-opus.gif"]);
@@ -435,7 +483,11 @@ test("languages: every text is there, placeholders intact, card lines short", ()
     assert.equal(LOCALES[l].musing.length, 6);
     const c = { ...DEFAULTS, cardLang: l };
     const card = decide(c, snap([session({ agents: ["claude-sonnet-5-6", null], progress: { done: 1, total: 3 } })]), usage, now, now)!;
-    for (const x of [card.details, ...card.lines]) assert.ok(x.length <= 60 && !/[{}]|undefined/.test(x), `${l}: ${x}`);
+    const busy = snap([session({ agents: Array<null>(32).fill(null) }), session({ agents: [null, null, null] }), session({ scene: "waiting" })]);
+    const team = decide(c, busy, usage, now, now)!;
+    for (const x of [card.details, ...card.lines, team.details, ...team.lines]) assert.ok(x.length <= 60 && !/[{}]|undefined/.test(x), `${l}: ${x}`);
+    const hover = toActivity(c, decide(c, snap([session({ since: now - 72 * 60_000 })]), usage, now, now)!, usage, now).assets!.large_text!;
+    assert.ok(hover.length < 128 && !/[{}]|undefined/.test(hover), `${l}: ${hover}`);
   }
 });
 
@@ -546,6 +598,28 @@ test("picture tooltip: tokens and cost on the second line", () => {
   assert.doesNotMatch(text({ showCost: false, showTokens: false }), /\n/);
 });
 
+test("picture tooltip: who does what, and how long one task has taken", () => {
+  const plain: Config = { ...DEFAULTS, cardLang: "tr" };
+  const text = (s: LiveSession[], c: Partial<Config> = {}) => { const cfg = { ...plain, ...c }; return toActivity(cfg, decide(cfg, snap(s), usage, now, now)!, usage, now).assets!.large_text!.replaceAll("\u00a0", " ").split("\n"); };
+  const crew = (n: number) => Array<null>(n).fill(null);
+  const spent = ["443 milyon token · ≈$412 API", "son 24 saat"];
+  const small = session({ model: "claude-sonnet-5-6", agents: crew(3) });
+  const big = session({ agents: crew(32) });
+  assert.deepEqual(text([small, big]), ["Opus 5.6 → 32 alt ajan", "Sonnet 5.6 → 3 alt ajan", ...spent]);
+  assert.deepEqual(text([small, big], { showModel: false }), ["Claude → 32 alt ajan", "Claude → 3 alt ajan", ...spent]);
+  assert.deepEqual(text([session(), session(), session({ model: null, scene: "web" })]), ["2× Opus 5.6 · Kod yazıyor", "Claude · İnternette geziyor", ...spent]);
+  // one task: the timer of the card counts from when Claude was opened
+  assert.deepEqual(text([session({ since: now - 12 * 60_000 })]), ["Opus 5.6", "Bu iş: 12 dk", ...spent]);
+  assert.deepEqual(text([session({ since: now - 12 * 60_000 })], { elapsedFrom: "work" }), ["Opus 5.6", ...spent]);
+  assert.deepEqual(text([session()]), ["Opus 5.6", ...spent]);
+  // more than fits: the largest stay, the rest is counted
+  const many = Array.from({ length: 9 }, (_, i) => session({ agents: crew(i + 1) }));
+  const rows = text(many);
+  assert.ok(rows.join("\n").length <= 128);
+  assert.equal(rows[0], "Opus 5.6 → 9 alt ajan");
+  assert.deepEqual(rows.slice(-3), [`+${9 - (rows.length - 3)} oturum`, ...spent]);
+});
+
 test("the last 24 hours do not reset at midnight and drop what is older", async () => {
   const root = tmp();
   const late = new Date(2026, 5, 10, 0, 30).getTime();
@@ -622,6 +696,34 @@ test("settings of one state: text, lines, animation, off and reset", () => {
   assert.deepEqual(mergeConfig({ states: { coding: { parts: { showModel: 1, x: true }, art: "../x", off: "yes", ownLine: 5 }, constructor: { off: true }, web: null } }).states, {});
 });
 
+test("every switch says what it puts on the card and on which page that is", () => {
+  const c = mergeConfig({ ...DEFAULTS, showProject: true, showStreak: false });
+  const view = (cfg: Config) => panelFor(cfg, { now, connected: true, user: null, card: null, usage, autostart: true, model: "claude-opus-5-6" }).preview;
+  const all = view(c).general;
+  const notes = Object.fromEntries(all.parts.map((x) => [x.id, x.note]));
+  assert.deepEqual(notes, {
+    showModel: "Opus 5.6", showProgress: "▰▰▰▱▱ 3/5 steps", showTokens: "443M tokens · last 24 hours", showCost: "≈$412 · last 24 hours",
+    showTime: "6h 20m · last 24 hours", showLines: "Lines +1,204 −310 · last 24 hours", showStreak: "12 day streak", showProject: "Opus 5.6 · my-app",
+  });
+  // tokens and cost share a page, and so do the model and the project; what is off has none
+  const at = Object.fromEntries(all.parts.map((x) => [x.id, all.lines[x.at!] ?? null]));
+  assert.deepEqual([at.showModel, at.showProject, at.showTokens, at.showCost, at.showStreak], ["Opus 5.6 · my-app", "Opus 5.6 · my-app", "443M tokens · ≈$412 · last 24 hours", "443M tokens · ≈$412 · last 24 hours", null]);
+  assert.match(at.showProgress!, /^▰/);
+  // the settings of one state do not touch the general card
+  const own = view(mergeConfig({ ...c, texts: { coding: "mine" }, states: { coding: { art: "web", parts: { showModel: false } } } }));
+  assert.deepEqual([own.general.details, own.general.art, own.general.lines], [all.details, all.art, all.lines]);
+  for (const tone of ["plain", "playful", "chaotic"] as const) for (const s of [all, ...view({ ...c, tone }).states]) for (const x of s.parts) {
+    assert.ok(x.note, `${s.id} ${x.id}`);
+    assert.equal(x.checked, x.at! >= 0, `${tone} ${s.id} ${x.id}`);
+  }
+});
+
+test("look and tone explain themselves", () => {
+  const p = panelFor({ ...DEFAULTS, lang: "tr" }, { now, connected: true, user: null, card: null, usage, autostart: true });
+  assert.ok(p.look.items.every((x) => x.note));
+  assert.deepEqual(p.tone.items.map((x) => x.note), ["Writing code", "⌨️ Writing code", "⌨️ Coding without a seatbelt"]);
+});
+
 test("layout: order and place are kept, broken data falls back", () => {
   const c = TR_CFG;
   const view = (cfg: Config) => panelFor(cfg, { now, connected: true, user: null, card: null, usage, autostart: false }).layout;
@@ -637,4 +739,30 @@ test("layout: order and place are kept, broken data falls back", () => {
   assert.equal(own.blocks.length, base.blocks.length);
   for (const bad of ["layout:", "layout:{", "layout:null", "layout:[]", 'layout:{"pages":3}']) assert.ok(!patchFor(bad, c, now) || !view({ ...c, ...patchFor(bad, c, now) }).custom, bad);
   assert.deepEqual(patchFor("layout-reset", c, now), { layout: {} });
+});
+
+test("team picture: helpers circle at an even distance, so each of them can be counted", () => {
+  for (let n = 2; n <= TEAM_MAX; n++) {
+    const { rx, ry, size } = ring(n);
+    for (let k = 0; k < 40; k++) {
+      const at = (i: number) => { const a = onRing(rx, ry, i / n + k / 40); return [rx * Math.cos(a), ry * Math.sin(a)] as const; };
+      const [a, b] = [at(0), at(1)];
+      assert.ok(Math.hypot(a[0] - b[0], a[1] - b[1]) >= 120 * size * 0.95, `${n} helpers, step ${k}`);
+    }
+  }
+  // no jump where the loop closes
+  assert.ok(Math.abs(onRing(103, 40, 0.999999)) - Math.PI * 2 < 0.01 && Math.abs(onRing(103, 40, 0)) < 0.01);
+  // Clawd, one helper each and the small one next to the number
+  const bodies = (n: number) => (renderFrame(`team-${n}`, 0.3).match(/M-60 -32H60/g) ?? []).length;
+  for (let n = 1; n <= TEAM_MAX; n++) assert.equal(bodies(n), n + 2);
+  assert.equal(bodies(TEAM_MAX + 1), TEAM_MAX + 2);
+  assert.notEqual(renderFrame("team-12", 0.3), renderFrame("team-13", 0.3), "more than twelve has a plus");
+});
+
+test("juggling picture: the subagents fly behind the tasks", () => {
+  const bodies = (id: Parameters<typeof renderFrame>[0]) => (renderFrame(id, 0.3).match(/M-60 -32H60/g) ?? []).length;
+  assert.equal(bodies("multi-3"), 3);
+  for (const [tasks, helpers] of [[2, 1], [3, 5], [6, 12]] as const) assert.equal(bodies(`multi-${tasks}-${helpers}`), tasks + helpers + 1);
+  assert.equal(bodies("multi-4-30"), 4 + TEAM_MAX + 1);
+  for (const th of THEMES) assert.doesNotMatch(renderFrame("multi-7-13", 0.99, 256, th), /NaN|undefined/);
 });

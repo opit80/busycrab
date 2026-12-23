@@ -18,6 +18,10 @@ export interface Toggle {
   id: string;
   label: string;
   checked: boolean;
+  /** What it puts on the card, or what it does. */
+  note?: string;
+  /** Which of the lines of its state holds that; -1 while it is off. */
+  at?: number;
 }
 
 export interface Panel {
@@ -68,32 +72,36 @@ export interface Preview {
   current: StateId | null;
   /** Seconds each line stays; 0: only the first is shown. */
   rotateSec: number;
-  states: Array<{
-    id: StateId;
-    label: string;
-    /** Differs from the general settings. */
-    custom: boolean;
-    shown: Toggle;
-    art: string;
-    details: string;
-    lines: string[];
-    hover: string;
-    badge: string;
-    badgeHover: string;
-    text: Field;
-    ownLine: Field;
-    parts: Toggle[];
-    /** Chosen ids from the lists below. */
-    picture: StateId;
-    costume: string;
-    background: string;
-    /** Has the chosen picture costumes at all? */
-    dressed: boolean;
-  }>;
+  /** The card without the settings of single states; its `parts` are the general switches. */
+  general: PreviewState;
+  states: PreviewState[];
   pictures: Array<{ id: StateId; label: string; art: string }>;
   costumes: Array<{ id: string; label: string }>;
   backgrounds: Array<{ id: string; label: string }>;
   text: Locale["states"] & { picture: string; costume: string; ownLine: string; parts: string };
+}
+
+export interface PreviewState {
+  id: StateId | "general";
+  label: string;
+  /** Differs from the general settings. */
+  custom: boolean;
+  shown: Toggle;
+  art: string;
+  details: string;
+  lines: string[];
+  hover: string;
+  badge: string;
+  badgeHover: string;
+  text: Field;
+  ownLine: Field;
+  parts: Toggle[];
+  /** Chosen ids from the lists below. */
+  picture: StateId;
+  costume: string;
+  background: string;
+  /** Has the chosen picture costumes at all? */
+  dressed: boolean;
 }
 
 /** One editable text. An empty value means the built-in text, shown as the placeholder. */
@@ -131,7 +139,8 @@ export function panelFor(cfg: Config, s: { now: number; connected: boolean; user
           : s.connected
             ? s.user ? fill(p.account, { user: s.user }) : p.cardLive
             : p.onceOpen;
-  const on = (id: string, label: string, checked: boolean): Toggle => ({ id, label, checked });
+  const on = (id: string, label: string, checked: boolean, note?: string): Toggle => ({ id, label, checked, note });
+  const looks = L.t.looks;
   const u = s.usage;
   const nameOf = (id: StateId): string => (id === "team" || id === "multi" ? L.plural(L.t[id], 3) : id === "streak" ? `${L.plural(L.t.streak, 50)}!` : L.t.scene[id]);
   const sceneArt = (id: StateId): string => {
@@ -143,7 +152,7 @@ export function panelFor(cfg: Config, s: { now: number; connected: boolean; user
   const layout = layoutOf(cfg.layout);
   const { app, stats: st, layout: words } = L.t;
   const pageName: Record<PageId, string> = { card: app.card, animations: app.animations, stats: st.title, settings: p.settings };
-  const blockName: Record<BlockId, string> = { preview: L.t.states.preview, status: words.status, numbers: upper(L.t.last24), rank: words.rank, lines: p.groupCard, tone: p.tone, look: p.groupLook, title: p.cardTitle, own: p.ownLine, scenes: p.statusTexts, daily: st.byDay, calendar: words.calendar, models: st.models, highlights: words.highlights, hours: st.byHour, week: st.week, general: p.groupGeneral, language: p.language, doctor: app.doctor };
+  const blockName: Record<BlockId, string> = { preview: L.t.states.preview, status: words.status, numbers: upper(L.t.last24), rank: words.rank, look: p.groupLook, title: p.cardTitle, own: p.ownLine, scenes: p.statusTexts, daily: st.byDay, calendar: words.calendar, models: st.models, highlights: words.highlights, hours: st.byHour, week: st.week, general: p.groupGeneral, language: p.language, doctor: app.doctor };
   const choices = (target: "card" | "lang", current: Lang | "auto"): Toggle[] => [
     on(`${target}:auto`, `${p.system} · ${LOCALES[systemLang()].name}`, current === "auto"),
     ...LANGS.map((l) => on(`${target}:${l}`, LOCALES[l].name, current === l)),
@@ -172,7 +181,7 @@ export function panelFor(cfg: Config, s: { now: number; connected: boolean; user
       details: s.activity?.details ?? "",
       state: s.activity?.state ?? "",
       hover: s.activity?.assets?.large_text ?? "",
-      badge: s.activity?.assets?.small_image?.match(/rank-\d\.png/)?.[0] ?? (s.activity ? "badge.png" : ""),
+      badge: s.activity?.assets?.small_image?.match(/rank-\d\.png/)?.[0] ?? "",
       badgeHover: s.activity?.assets?.small_text ?? "",
     },
     art: s.card ? artOf(cfg, s.card, s.now) : "",
@@ -199,8 +208,8 @@ export function panelFor(cfg: Config, s: { now: number; connected: boolean; user
         on("showProject", p.showProject, cfg.showProject),
       ],
     },
-    look: { title: p.groupLook, items: [on("costumes", p.costumes, cfg.costumes), on("themes", p.themes, cfg.themes), on("celebrate", p.celebrate, cfg.celebrate)] },
-    tone: { title: p.tone, items: (["plain", "playful", "chaotic"] as const).map((x) => on(`tone:${x}`, p[x], cfg.tone === x)) },
+    look: { title: p.groupLook, items: [on("costumes", p.costumes, cfg.costumes, looks.costumes), on("themes", p.themes, cfg.themes, looks.themes), on("celebrate", p.celebrate, cfg.celebrate, looks.celebrate), on("showRank", L.t.layout.rank, cfg.showRank, looks.showRank)] },
+    tone: { title: p.tone, items: (["plain", "playful", "chaotic"] as const).map((x) => on(`tone:${x}`, p[x], cfg.tone === x, sample({ ...cfg, tone: x, texts: {}, states: {} }, "coding", u, null, s.now).card.details)) },
     switches: [on("friends", p.friends, cfg.statusDisplay === "details"), on("autostart", p.autostart, s.autostart)],
     editor: {
       title: p.edit,
@@ -225,41 +234,74 @@ export function panelFor(cfg: Config, s: { now: number; connected: boolean; user
   };
 }
 
+/** What each part puts on the card in this state, and where that stands among the lines of the card. */
+function notesOf(cfg: Config, id: StateId, usage: Usage | null, model: string | null, now: number, lines: string[]): Record<string, { note: string; at: number }> {
+  const look = cfg.states[id];
+  const linesWith = (...on: Part[]): string[] => {
+    const parts = Object.fromEntries(partsOf(id).map((x) => [x, on.includes(x)]));
+    return sample({ ...cfg, states: { [id]: { ...look, parts } } }, id, usage, model, now).card.lines;
+  };
+  const bare = linesWith();
+  const words = (line: string): string[] => line.replace(/^\p{Extended_Pictographic}\ufe0f? /u, "").split(" · ");
+  return Object.fromEntries(partsOf(id).map((x) => {
+    // the project follows the name of the model
+    const project = x === "showProject";
+    const without = project ? linesWith("showModel") : bare;
+    const note = (project ? linesWith("showModel", x) : linesWith(x)).find((line) => !without.includes(line)) ?? "";
+    // it may share a line: "443M tokens · ≈$412"
+    const own = words(note).find((word) => !without.some((line) => words(line).includes(word)));
+    const at = !partsFor(cfg, id)[x] || !own ? -1 : lines.indexOf(note) >= 0 ? lines.indexOf(note) : lines.findIndex((line) => words(line).includes(own));
+    return [x, { note, at }];
+  }));
+}
+
 const CELEBRATIONS = ["record", "streak"] as const;
 
 function previewFor(cfg: Config, s: { now: number; card: Card | null; usage: Usage | null; model?: string | null }, nameOf: (id: StateId) => string, sceneArt: (id: StateId) => string): Preview {
   const L = tongue(cfg.lang);
   const { panel: p, states: words, app } = L.t;
   const partName = Object.fromEntries(STATES.flatMap(partsOf).map((x) => [x, x === "showStreak" ? p.statStreak : x === "ownLine" ? p.ownLine : p[x]])) as Record<Part, string>;
+  const stateOf = (cfg: Config, id: StateId): PreviewState => {
+    const look = cfg.states[id] ?? {};
+    const { card, activity } = sample(cfg, id, s.usage, s.model ?? null, s.now);
+    const on = partsFor(cfg, id);
+    // on Discord the steps come back after every other line; here each line is one page
+    const lines = [...new Set(card.lines)];
+    const notes = notesOf(cfg, id, s.usage, s.model ?? null, s.now, lines);
+    const written = !!(look.ownLine ?? cfg.ownLine).trim();
+    return {
+      id,
+      label: nameOf(id),
+      custom: !!cfg.states[id] || !!cfg.texts[id],
+      shown: { id: `state:${id}:shown`, label: words.shown, checked: isOn(cfg, id) },
+      art: artOf(cfg, card, s.now),
+      details: card.details,
+      lines,
+      hover: activity.assets?.large_text ?? "",
+      badge: activity.assets?.small_image?.match(/rank-\d\.png/)?.[0] ?? "",
+      badgeHover: activity.assets?.small_text ?? "",
+      text: { id: `text:${id}`, label: words.text, value: cfg.texts[id] ?? "", hint: builtIn(cfg, id) },
+      ownLine: { id: `state:${id}:ownLine`, label: p.ownLine, value: look.ownLine ?? "", hint: cfg.ownLine || "{tokens} · {rank} · {streak}" },
+      // without a text there is no own line to switch on
+      parts: partsOf(id).filter((x) => x !== "ownLine" || written).map((x) => ({ id: `state:${id}:${x}`, label: partName[x], checked: on[x], ...notes[x] })),
+      picture: look.art ?? id,
+      costume: look.costume ?? "general",
+      background: look.theme ?? "general",
+      dressed: hasCostume(card.art),
+    };
+  };
+  const general = stateOf({ ...cfg, texts: {}, states: {} }, "coding");
   return {
     current: null,
     rotateSec: cfg.rotateSec,
-    states: STATES.map((id) => {
-      const look = cfg.states[id] ?? {};
-      const { card, activity } = sample(cfg, id, s.usage, s.model ?? null, s.now);
-      const on = partsFor(cfg, id);
-      const written = !!(look.ownLine ?? cfg.ownLine).trim();
-      return {
-        id,
-        label: nameOf(id),
-        custom: !!cfg.states[id] || !!cfg.texts[id],
-        shown: { id: `state:${id}:shown`, label: words.shown, checked: isOn(cfg, id) },
-        art: artOf(cfg, card, s.now),
-        details: card.details,
-        lines: card.lines,
-        hover: activity.assets?.large_text ?? "",
-        badge: activity.assets?.small_image?.match(/rank-\d\.png/)?.[0] ?? "badge.png",
-        badgeHover: activity.assets?.small_text ?? "",
-        text: { id: `text:${id}`, label: words.text, value: cfg.texts[id] ?? "", hint: builtIn(cfg, id) },
-        ownLine: { id: `state:${id}:ownLine`, label: p.ownLine, value: look.ownLine ?? "", hint: cfg.ownLine || "{tokens} · {rank} · {streak}" },
-        // without a text there is no own line to switch on
-        parts: partsOf(id).filter((x) => x !== "ownLine" || written).map((x) => ({ id: `state:${id}:${x}`, label: partName[x], checked: on[x] })),
-        picture: look.art ?? id,
-        costume: look.costume ?? "general",
-        background: look.theme ?? "general",
-        dressed: hasCostume(card.art),
-      };
-    }),
+    general: {
+      ...general, id: "general", label: words.all,
+      // it says the built-in text; the own line has its field outside the states
+      text: { ...general.text, id: "" },
+      ownLine: { ...general.ownLine, id: "ownLine", value: cfg.ownLine, hint: "{tokens} · {rank} · {streak}" },
+      parts: general.parts.map((x) => ({ ...x, id: x.id.split(":")[2]! })).filter((x) => x.id !== "ownLine"),
+    },
+    states: STATES.map((id) => stateOf(cfg, id)),
     pictures: STATES.map((id) => ({ id, label: nameOf(id), art: sceneArt(id) })),
     costumes: [{ id: "general", label: p.groupGeneral }, ...COSTUMES.map((c) => ({ id: c, label: modelName(c) })), { id: "none", label: words.none }],
     backgrounds: [{ id: "general", label: p.groupGeneral }, ...THEMES.map((t) => ({ id: t, label: words[t] }))],
@@ -381,6 +423,7 @@ export function patchFor(cmd: string, cfg: Config, now: number): Partial<Config>
     case "showCost":
     case "showModel":
     case "showStreak":
+    case "showRank":
     case "themes":
       return { [cmd]: !cfg[cmd] };
     case "friends":

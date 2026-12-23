@@ -25,7 +25,7 @@ pub fn panel(name: &str, line: &str, plain: bool) -> Panel {
         "discord": { "heading": "Playing", "name": name, "details": "scene", "state": line, "hover": "hover", "badge": "rank-1.png", "badgeHover": "rank" },
         "stats": [{ "label": "24", "value": "536 M" }, { "label": "time", "value": "8:59" }, { "label": "streak", "value": "53" }],
         "show": toggle("show", true), "snooze": toggle("snooze", false),
-        "chips": { "title": "chips", "items": [toggle("showModel", true)] },
+        "chips": { "title": "chips", "items": [toggle("showModel", true), toggle("showTokens", false)] },
         "tone": { "title": "tone", "items": [toggle("tone:plain", plain), toggle("tone:playful", !plain)] },
         "switches": [toggle("friends", false)],
         "languages": { "card": [toggle("card:auto", true)], "panel": [toggle("panel:auto", true)] },
@@ -45,7 +45,7 @@ pub fn layout() -> Layout {
     layout
 }
 
-/// The same with a preview of four states; `change` them.
+/// The same with a preview of four states and the general one; `change` the states.
 pub fn preview(current: Option<&str>, change: impl FnOnce(&mut serde_json::Value)) -> Panel {
     let field = |id: String, hint: &str| json!({ "id": id, "label": "field", "value": "", "hint": hint });
     let states = ["thinking", "coding", "team", "idle"].map(|id| {
@@ -58,12 +58,20 @@ pub fn preview(current: Option<&str>, change: impl FnOnce(&mut serde_json::Value
             "picture": id, "costume": "general", "background": "general", "dressed": id == "coding",
         })
     });
+    let mut general = states[1].clone();
+    general["id"] = json!("general");
+    general["text"]["id"] = json!("");
+    general["ownLine"] = field("ownLine".into(), "");
+    general["parts"] = json!([
+        { "id": "showModel", "label": "model", "note": "one", "checked": true, "at": 0 },
+        { "id": "showTokens", "label": "tokens", "note": "new", "checked": false, "at": -1 },
+    ]);
     let named = |id: &str| json!({ "id": id, "label": id, "art": format!("snow/{id}.gif") });
     let pictures = ["thinking", "coding", "team", "idle"].map(named);
     let mut json = json!({
-        "current": current, "rotateSec": 20, "states": states, "pictures": pictures,
+        "current": current, "rotateSec": 20, "states": states, "general": general, "pictures": pictures,
         "costumes": [named("general"), named("opus")], "backgrounds": [named("general"), named("night")],
-        "text": { "preview": "preview", "now": "now", "text": "text", "parts": "parts", "picture": "pictures", "reset": "reset" },
+        "text": { "preview": "preview", "now": "now", "text": "text", "parts": "parts", "picture": "pictures", "reset": "reset", "all": "all", "one": "one", "turns": "turns", "back": "back", "next": "next" },
     });
     change(&mut json["states"]);
     Panel { preview: serde_json::from_value(json).unwrap(), ..panel("", "", true) }

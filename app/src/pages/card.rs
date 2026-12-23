@@ -1,47 +1,77 @@
-use crate::model::{Group, Panel};
+use crate::model::{Group, Panel, Toggle};
 use crate::motion;
 use crate::ui;
 use crate::view::{Busycrab, Editor};
-use gpui::{Context, Div, Focusable, MouseButton, Pixels, SharedString, Window, div, prelude::*, px, rgb, rgba};
+use gpui::{Context, Div, Focusable, MouseButton, Pixels, Role, SharedString, Window, div, prelude::*, px, rgb, rgba};
 use gpui_component::input::Input;
 
 /// The placeholders `ownLine` knows, see src/config.ts.
 pub const VARIABLES: [&str; 9] =
     ["{model}", "{tokens}", "{month}", "{total}", "{time}", "{added}", "{removed}", "{streak}", "{rank}"];
 
-fn titled(title: &str) -> Div {
+/// From here on two sheets stand side by side.
+const TWO: Pixels = px(460.);
+
+pub fn titled(title: &str) -> Div {
     div().flex().flex_col().gap(px(10.)).child(ui::heading(title).text_size(px(13.)))
 }
 
-/// Equal boxes in full rows.
-pub fn group(group: &Group, width: Pixels, window: &mut Window, cx: &mut Context<Busycrab>) -> Div {
-    let count = group.items.len();
-    let labels = group.items.iter().map(|t| t.label.as_str());
-    let fit = ui::columns(labels, 60., width, 4).into();
-    let columns = (1..=fit).rev().find(|n| count.is_multiple_of(*n)).unwrap_or(1);
-    let tiles = group.items.iter().map(|toggle| {
-        let id = toggle.id.clone();
-        ui::tile(SharedString::from(id.clone()), &toggle.label, toggle.checked, window, cx)
-            .on_click(cx.listener(move |this, _, _, cx| this.press(&id, cx)))
+/// Switches in one or two sheets side by side. `id` names them; `lit`: how far the card shows what each is about.
+pub fn options(
+    toggles: &[Toggle],
+    width: Pixels,
+    id: impl Fn(&Toggle) -> SharedString,
+    lit: impl Fn(&Toggle) -> bool,
+    window: &mut Window,
+    cx: &mut Context<Busycrab>,
+) -> Div {
+    let columns = if width >= TWO { 2 } else { 1 };
+    let most = toggles.len().div_ceil(columns).max(1);
+    let sheets = toggles.chunks(most).map(|part| {
+        let rows = part.iter().enumerate().map(|(i, toggle)| {
+            let (id, press) = (id(toggle), toggle.id.clone());
+            let lit = if lit(toggle) { 1. } else { 0. };
+            let lit = motion::ease(motion::key(id.clone(), "lit"), lit, motion::CALM, window, cx);
+            ui::option(id, toggle, i == 0, lit, window, cx)
+                .on_click(cx.listener(move |this, _, _, cx| this.press(&press, cx)))
+        });
+        let rows = rows.collect::<Vec<_>>();
+        ui::sheet().flex_1().min_w_0().children(rows)
     });
-    let tiles = tiles.collect::<Vec<_>>();
-    titled(&group.title).child(div().grid().grid_cols(columns as u16).gap(px(8.)).children(tiles))
+    let sheets = sheets.collect::<Vec<_>>();
+    div().flex().items_start().gap(px(10.)).children(sheets)
 }
 
+pub fn look(group: &Group, width: Pixels, window: &mut Window, cx: &mut Context<Busycrab>) -> Div {
+    titled(&group.title).child(options(&group.items, width, |t| t.id.clone().into(), |_| false, window, cx))
+}
+
+/// Each tone with the words it would use.
 pub fn tone(group: &Group, window: &mut Window, cx: &mut Context<Busycrab>) -> Div {
     let chosen = group.items.iter().position(|t| t.checked);
     let choice = ui::Choice::new("tone", group.items.len(), chosen, window, cx);
-    let segments = group.items.iter().enumerate().map(|(i, toggle)| {
+    let rows = group.items.iter().enumerate().map(|(i, toggle)| {
         let id = toggle.id.clone();
-        ui::segment(&choice, i, SharedString::from(id.clone()), &toggle.label, window, cx)
-            .flex_1()
-            .min_h(px(32.))
-            .justify_center()
+        let name = format!("{}: {}", toggle.label, toggle.note);
+        let (row, t, hover) = choice.item(i, SharedString::from(id.clone()), &name, Role::RadioButton, window, cx);
+        row.min_h(px(48.))
+            .px(px(11.))
+            .py(px(6.))
+            .rounded(px(9.))
+            .flex()
+            .items_center()
+            .bg(ui::veil(ui::CLEAR, ui::FILL_HOVER, hover * (1. - t)))
+            .child(ui::said(
+                &toggle.label,
+                &toggle.note,
+                motion::mix(ui::OFF, ui::ON_CHOSEN, t),
+                motion::mix(ui::MUTED, 0xe0beb0, t),
+            ))
             .on_click(cx.listener(move |this, _, _, cx| this.press(&id, cx)))
     });
-    let segments = segments.collect::<Vec<_>>();
-    let row = choice.group(ui::segments("tone", &group.title), 1, ui::CHOSEN, ui::CLEAR);
-    titled(&group.title).child(row.children(segments))
+    let rows = rows.collect::<Vec<_>>();
+    let sheet = ui::sheet().id("tone").role(Role::RadioGroup).aria_label(group.title.clone());
+    titled(&group.title).child(choice.group(sheet, 1, ui::CHOSEN, ui::CLEAR).children(rows))
 }
 
 pub fn field(view: &Busycrab, panel: &Panel, id: &str, window: &mut Window, cx: &mut Context<Busycrab>) -> Option<Div> {

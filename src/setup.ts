@@ -58,7 +58,7 @@ export function startTray(...args: string[]): boolean {
 async function fetchArt(): Promise<void> {
   const art = join(root, "art");
   if (existsSync(join(art, "badge.png"))) return;
-  console.log("Downloading the animations (about 150 MB) ...");
+  console.log("Downloading the animations (about 475 MB) ...");
   const res = await fetch(ART);
   if (!res.ok || !res.body) throw new Error(`the animations could not be downloaded (HTTP ${res.status})`);
   const temp = mkdtempSync(join(tmpdir(), "busycrab-"));

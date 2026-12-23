@@ -13,12 +13,31 @@ use std::time::Duration;
 /// Longer than the service may take to answer.
 const LATE: Duration = Duration::from_secs(10);
 
+/// With the settings of one state in front.
 fn open<'a>(page: Page, current: Option<&str>, cx: &'a mut TestAppContext) -> App<'a> {
+    let mut app = open_general(page, current, cx);
+    app.view.clone().update_in(app.cx, |v, window, cx| v.scope(true, window, cx));
+    app.rest();
+    app
+}
+
+fn open_general<'a>(page: Page, current: Option<&str>, cx: &'a mut TestAppContext) -> App<'a> {
     let mut app = App::start(Some(page), preview(current, |_| {}), cx);
     app.cx.simulate_resize(size(px(1060.), px(700.)));
     app.rest();
     app.sent();
     app
+}
+
+/// The general card with these lines; tokens are switched on once there are more than three.
+fn general(lines: &[&str]) -> Event {
+    let mut news = preview(Some("coding"), |_| {});
+    let state = news.preview.general.as_mut().unwrap();
+    state.lines = lines.iter().map(|l| l.to_string()).collect();
+    state.parts[1].checked = lines.len() > 3;
+    state.parts[1].at = lines.iter().position(|l| *l == "new");
+    news.chips.items[1].checked = lines.len() > 3;
+    Event::Panel(news.into())
 }
 
 impl App<'_> {
@@ -78,6 +97,7 @@ fn the_card_never_takes_the_state_away_from_the_user(cx: &mut TestAppContext) {
     app.news(Some("idle"), |_| {});
     assert_eq!(app.state(), "idle");
 
+    app.facet(Facet::Words);
     app.focus("text:idle");
     app.cx.simulate_input("Zzz");
     app.news(Some("coding"), |_| {});
@@ -125,6 +145,7 @@ fn a_change_shows_at_once_and_the_service_has_the_last_word(cx: &mut TestAppCont
 #[gpui::test]
 fn a_text_is_the_same_on_both_pages(cx: &mut TestAppContext) {
     let mut app = open(Page::Card, Some("coding"), cx);
+    app.facet(Facet::Words);
     app.focus("text:coding");
     app.cx.simulate_input("Yengeç");
     let typed = app.view.read_with(app.cx, |v, cx| v.typed(&v.state().unwrap().text, cx));
@@ -147,6 +168,7 @@ fn a_text_is_the_same_on_both_pages(cx: &mut TestAppContext) {
 #[gpui::test]
 fn placeholders_go_into_the_field_used_last(cx: &mut TestAppContext) {
     let mut app = open(Page::Card, Some("team"), cx);
+    app.facet(Facet::Words);
     assert!(app.cx.debug_bounds("state-{n}").is_none());
     app.click_on("state-{rank}");
     assert_eq!(app.text("state:team:ownLine"), "{rank}");
@@ -259,4 +281,133 @@ fn the_window_is_arranged_from_the_settings(cx: &mut TestAppContext) {
     assert!(!button(&mut app) && !app.see(|v| v.arrange.on) && app.page() == Page::Stats);
     app.cx.simulate_keystrokes("ctrl-1");
     assert!(app.page() == Page::Card, "the keyboard is not lost with the button");
+}
+
+#[gpui::test]
+fn the_page_opens_with_the_settings_for_every_state(cx: &mut TestAppContext) {
+    let mut app = open_general(Page::Card, Some("coding"), cx);
+    let shown = |app: &App| app.see(|v| v.state().unwrap().id.clone());
+    assert_eq!(shown(&app), "general");
+    assert!(app.cx.debug_bounds("pick-coding").is_none() && app.cx.debug_bounds("state-shown").is_none());
+    app.news(Some("team"), |_| {});
+    assert_eq!(shown(&app), "general", "what Claude does changes nothing here");
+    app.click_on("scope-one");
+    app.rest();
+    assert_eq!(shown(&app), "team", "the state on Discord comes first");
+    assert!(app.cx.debug_bounds("pick-coding").is_some() && app.cx.debug_bounds("state-shown").is_some());
+    app.click_on("scope-all");
+    app.rest();
+    assert_eq!(shown(&app), "general");
+    assert!(app.sent().is_empty(), "looking changes nothing");
+}
+
+#[gpui::test]
+fn what_is_switched_on_opens_on_the_card(cx: &mut TestAppContext) {
+    let mut app = open_general(Page::Card, Some("coding"), cx);
+    let line = |app: &App| app.see(|v| (v.states.line, v.states.opened));
+    app.answer(general(&["one", "two", "three", "grown"]));
+    app.rest();
+    assert_eq!(line(&app), (0, 0), "nobody has asked for that one");
+    app.answer(general(&["one", "two", "three"]));
+    app.click_on("part-showTokens");
+    assert_eq!(app.sent(), ["showTokens"]);
+    let on = app.see(|v| (v.panel.as_ref().unwrap().chips.items[1].checked, v.state().unwrap().parts[1].checked));
+    assert_eq!(on, (true, true), "the switch is on everywhere at once");
+    app.wait(Duration::from_secs(15));
+    app.answer(general(&["one", "two", "new", "three"]));
+    app.rest();
+    assert_eq!(line(&app), (2, 1));
+    app.wait(Duration::from_secs(15));
+    assert_eq!(line(&app).0, 2, "it stays its full time");
+}
+
+#[gpui::test]
+fn the_card_turns_with_arrows_a_drag_and_the_wheel(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, ScrollDelta, ScrollEvent, point};
+    let mut app = open_general(Page::Card, None, cx);
+    let line = |app: &App| app.see(|v| v.states.line);
+    app.click_on("line-back");
+    assert_eq!(line(&app), 2, "from the first to the last");
+    app.click_on("line-next");
+    app.click_on("line-next");
+    assert_eq!(line(&app), 1);
+
+    let card = app.cx.debug_bounds("card-lines").unwrap().center();
+    let none = Modifiers::default();
+    let drag = |app: &mut App, by: f32| {
+        app.cx.simulate_mouse_move(card, None, none);
+        app.cx.simulate_mouse_down(card, MouseButton::Left, none);
+        // Out of the card and the window, too.
+        app.cx.simulate_mouse_move(card + point(px(by), px(4.)), MouseButton::Left, none);
+        app.cx.run_until_parked();
+        let pulled = app.see(|v| v.pulled());
+        app.cx.simulate_mouse_up(card + point(px(by), px(4.)), MouseButton::Left, none);
+        app.rest();
+        assert!(app.see(|v| v.pulled().is_none()));
+        pulled
+    };
+    assert_eq!(drag(&mut app, -12.), Some(px(-12.)));
+    assert_eq!(line(&app), 1, "too short");
+    drag(&mut app, -90.);
+    assert_eq!(line(&app), 2, "to the left comes the next one");
+    drag(&mut app, 700.);
+    assert_eq!(line(&app), 1);
+
+    let roll = |app: &mut App, name: &'static str, x: f32, y: f32| {
+        let position = app.cx.debug_bounds(name).unwrap().center();
+        let delta = ScrollDelta::Pixels(point(px(x), px(y)));
+        app.cx.simulate_mouse_move(position, None, none);
+        app.cx.simulate_event(ScrollEvent { position, delta, ..Default::default() });
+        app.cx.run_until_parked();
+    };
+    let pause = Duration::from_millis(800);
+    roll(&mut app, "card-lines", -40., 3.);
+    assert_eq!(line(&app), 2);
+    roll(&mut app, "card-lines", -40., 3.);
+    assert_eq!(line(&app), 2, "still the same stroke of two fingers");
+    app.wait(pause);
+    roll(&mut app, "card-lines", 0., -60.);
+    assert_eq!(line(&app), 2, "upright it scrolls the page");
+    app.wait(pause);
+    roll(&mut app, "line-pages", 0., -60.);
+    assert_eq!(line(&app), 0, "but not over the marks");
+    assert!(app.sent().is_empty());
+}
+
+#[gpui::test]
+fn a_single_line_has_nothing_to_turn(cx: &mut TestAppContext) {
+    let mut app = open_general(Page::Card, None, cx);
+    app.answer(general(&["one"]));
+    app.rest();
+    assert!(app.cx.debug_bounds("line-next").is_none());
+    let card = app.cx.debug_bounds("card-lines").unwrap().center();
+    app.cx.simulate_mouse_down(card, gpui::MouseButton::Left, Modifiers::default());
+    assert!(app.see(|v| v.pulled().is_none()));
+}
+
+#[gpui::test]
+fn a_line_that_has_opened_lights_up_only_once(cx: &mut TestAppContext) {
+    let mut app = open_general(Page::Card, None, cx);
+    let lit = |app: &mut App| app.view.clone().update(app.cx, |v, cx| v.just_opened(cx));
+    assert_eq!(lit(&mut app), 0);
+    app.answer(general(&["one", "two", "three"]));
+    app.click_on("part-showTokens");
+    app.answer(general(&["one", "two", "new", "three"]));
+    assert_eq!(lit(&mut app), 1);
+    app.wait(Duration::from_secs(3));
+    assert_eq!(lit(&mut app), 0, "coming back to the page later does not repeat it");
+}
+
+#[gpui::test]
+fn both_choices_share_one_place(cx: &mut TestAppContext) {
+    let mut app = open_general(Page::Card, Some("coding"), cx);
+    let places = |app: &mut App| {
+        ["scope-all", "card-lines", "line-next", "part-showModel"].map(|id| app.cx.debug_bounds(id).unwrap())
+    };
+    let every = places(&mut app);
+    app.click_on("scope-one");
+    app.rest();
+    assert_eq!(places(&mut app), every, "nothing moves from one to the other");
+    let (card, pick) = (every[1], app.cx.debug_bounds("pick-coding").unwrap());
+    assert!(pick.top() > card.bottom() && pick.right() <= card.right(), "the states are below the card");
 }

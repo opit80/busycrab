@@ -12,6 +12,8 @@ use gpui::{
 use std::sync::{Arc, LazyLock};
 
 pub const TIMER: u32 = 0x7ab097;
+/// How far a new line comes from the side.
+const LINE_WAY: f32 = 22.;
 
 pub struct Card<'a> {
     /// Names what moves in it.
@@ -24,6 +26,12 @@ pub struct Card<'a> {
     pub line: &'a str,
     /// The line grows with every key, so it does not fade in.
     pub typed: bool,
+    /// The side a new line comes from: 1 the right, -1 the left, 0 nowhere.
+    pub toward: f32,
+    /// How far the line is pulled aside.
+    pub pull: f32,
+    /// From 1 to 0 after the user has switched the line on.
+    pub fresh: f32,
     pub hover: &'a str,
     pub badge: &'a str,
     pub badge_hover: &'a str,
@@ -70,7 +78,17 @@ impl Card<'_> {
                     .relative()
                     .left(px(self.way * (1. - scene)))
                     .children((!self.details.is_empty()).then(|| text(self.details).opacity(bright * seen)))
-                    .children((!self.line.is_empty()).then(|| text(self.line).opacity(bright.min(line) * seen))),
+                    .children((!self.line.is_empty()).then(|| {
+                        let away = 1. - (self.pull.abs() / 120.).min(0.7);
+                        let ground =
+                            div().absolute().top(px(1.)).bottom(px(-1.)).left(px(-5.)).right_0().rounded(px(5.));
+                        div()
+                            .relative()
+                            .left(px(self.pull + LINE_WAY * self.toward * (1. - line)))
+                            .opacity(bright.min(line) * seen * away)
+                            .when(self.fresh > 0., |s| s.child(ground.bg(rgb(ui::CHOSEN)).opacity(self.fresh)))
+                            .child(text(self.line).relative())
+                    })),
             )
             .children(self.start.map(|start| {
                 let time = div().relative().flex_1().h(px(17.5));

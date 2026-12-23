@@ -58,9 +58,7 @@ impl Busycrab {
             "numbers" if !panel.stats.is_empty() => side::numbers(&panel.stats, window, cx),
             "rank" => side::badge(stats?.rank.as_ref()?, window, cx),
             "preview" => preview::render(self, panel, width, window, cx)?,
-            "lines" => card::group(&panel.chips, width, window, cx),
-            "tone" => card::tone(&panel.tone, window, cx),
-            "look" => card::group(&panel.look, width, window, cx),
+            "look" => card::look(&panel.look, width, window, cx),
             "title" => card::field(self, panel, "appName", window, cx)?,
             "own" => {
                 let field = card::field(self, panel, "ownLine", window, cx);

@@ -40,7 +40,7 @@ export interface Config {
   showCost: boolean;
   /** Lines added and removed in the last 24 hours. */
   showLines: boolean;
-  /** Rank badge by lifetime tokens instead of the plain logo. */
+  /** Rank badge by lifetime tokens in the corner of the picture. */
   showRank: boolean;
   /** Morning, night and winter scenes. */
   themes: boolean;
@@ -90,7 +90,7 @@ export const DEFAULTS: Config = {
   tone: "plain",
   showCost: true,
   showLines: true,
-  showRank: true,
+  showRank: false,
   themes: true,
   tray: true,
   hidden: false,
@@ -104,7 +104,7 @@ export const DEFAULTS: Config = {
   statusDisplay: "name",
   buttons: [],
   artBaseUrl: "https://raw.githubusercontent.com/opit80/claude-rpc-art/main",
-  artVersion: "3",
+  artVersion: "5",
 };
 
 export const rpcHome = (): string => process.env.BUSYCRAB_HOME || join(homedir(), ".busycrab");

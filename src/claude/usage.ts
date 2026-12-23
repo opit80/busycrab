@@ -15,7 +15,6 @@ export interface Usage {
   month: number;
   today: number;
   output: number;
-  cachedPct: number;
   streak: number;
   /** The highest day before today. */
   record: number;
@@ -276,8 +275,7 @@ export class UsageScanner {
     const worked = Object.values(this.#s.minutes).flat().filter((m) => m > since);
     const last24 = { tokens, cost, minutes: worked.length ? span(worked) : 0, added, removed };
     const total = Object.values(this.#s.days).reduce((n, t) => n + sum(t), 0);
-    const inAll = m.input + m.cacheRead + m.cacheWrite;
-    return { month: sum(m), today: sum(this.#s.days[dayKey(now)] ?? zero()), output: m.output, cachedPct: inAll ? Math.round((m.cacheRead / inAll) * 100) : 0, streak, record, total, last24 };
+    return { month: sum(m), today: sum(this.#s.days[dayKey(now)] ?? zero()), output: m.output, streak, record, total, last24 };
   }
 
   history(): History {

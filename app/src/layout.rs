@@ -9,14 +9,12 @@ pub const SIDE: &str = "side";
 pub const HIDDEN: &str = "hidden";
 
 /// Id, place, and what it allows: `fixed`, `small`, `halves`.
-const KINDS: [(&str, &str, bool, bool, bool); 19] = [
+const KINDS: [(&str, &str, bool, bool, bool); 17] = [
     ("status", SIDE, false, true, true),
     ("calendar", SIDE, false, true, false),
     ("numbers", SIDE, false, true, true),
     ("rank", SIDE, false, true, true),
     ("preview", "card", false, false, false),
-    ("lines", "card", false, false, false),
-    ("tone", "card", false, false, true),
     ("look", "card", false, false, true),
     ("title", "card", false, false, true),
     ("own", "card", false, false, true),
@@ -253,7 +251,7 @@ mod tests {
         assert!(!l.same(&standard));
         l.put("calendar", SIDE, 1);
         assert!(l.same(&standard), "only the order between two places differs");
-        l.turn("tone");
+        l.turn("look");
         assert!(!l.same(&standard));
     }
 
@@ -290,11 +288,11 @@ mod tests {
     #[test]
     fn the_command_holds_everything() {
         let mut l = Layout::standard();
-        l.turn("tone");
+        l.turn("look");
         let command = l.command();
         let json: serde_json::Value = serde_json::from_str(command.strip_prefix("layout:").unwrap()).unwrap();
-        assert_eq!((json["pages"].as_array().unwrap().len(), json["blocks"].as_array().unwrap().len()), (4, 19));
-        assert_eq!(json["blocks"][6], json!({ "id": "tone", "place": "card", "half": true }));
+        assert_eq!((json["pages"].as_array().unwrap().len(), json["blocks"].as_array().unwrap().len()), (4, 17));
+        assert_eq!(json["blocks"][5], json!({ "id": "look", "place": "card", "half": true }));
     }
 
     #[test]
