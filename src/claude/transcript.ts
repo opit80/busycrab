@@ -74,12 +74,19 @@ export class Plan {
   }
 }
 
+/** An unfinished turn that wrote nothing for this long was cut off. */
+const TURN_STALE_MS = 10 * 60_000;
+
 export class Transcript {
   readonly plan = new Plan();
   readonly path: string;
   model: string | null = null;
   errorAt = 0;
   interrupted = false;
+  /** Start of the turn that is running, or null. */
+  turnAt: number | null = null;
+  /** Time of the last message. */
+  lineAt = 0;
   #offset = -1;
   #rest: Buffer = Buffer.alloc(0);
   #pending = new Map<string, Scene>();
@@ -126,9 +133,12 @@ export class Transcript {
     }
     if (j.isSidechain || j.isMeta) return;
     const at = Date.parse(j.timestamp) || 0;
+    this.lineAt = Math.max(this.lineAt, at);
     const content = j.message?.content;
     if (j.type === "assistant") {
       this.interrupted = false;
+      const more = !j.isApiErrorMessage && (j.message?.stop_reason ?? "tool_use") === "tool_use";
+      this.turnAt = more ? (this.turnAt ?? at) : null;
       if (j.isApiErrorMessage) {
         this.errorAt = at;
         return;
@@ -155,9 +165,16 @@ export class Transcript {
           // background notifications start with "<"; only a real request starts a new task
           if (typeof b.text === "string" && !b.text.startsWith("<")) this.plan.clear();
           this.interrupted = typeof b.text === "string" && b.text.startsWith("[Request interrupted");
+          if (this.interrupted) this.turnAt = null;
+          else if (typeof b.text === "string" && !b.text.startsWith("<")) this.turnAt = at;
         }
       }
     }
+  }
+
+  /** Is a turn running? For sessions that Claude Code does not report itself. */
+  working(now: number): boolean {
+    return this.turnAt !== null && now - this.lineAt < TURN_STALE_MS;
   }
 
   scene(now: number): Scene {

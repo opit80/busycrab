@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -104,6 +104,39 @@ test("sessions: subagents, end, error and dead processes", () => {
   appendFileSync(join(proj, "s1.jsonl"), asst([], now + 2500, { isApiErrorMessage: true }));
   put(1, "s1", "idle");
   assert.equal(r.read(now + 3000).outcome?.kind, "error");
+});
+
+test("sessions that Claude Code does not list are found by their transcript", () => {
+  const home = tmp();
+  const proj = join(home, "projects", "p");
+  mkdirSync(proj, { recursive: true });
+  mkdirSync(join(home, "sessions"));
+  const f = join(proj, "u1.jsonl");
+  const say = (at: number, text: string) => JSON.stringify({ type: "user", timestamp: iso(at), message: { content: text } }) + "\n";
+  const r = new SessionReader(home, (pid) => pid === 1);
+  writeFileSync(f, say(now, "do it") + asst([tool("1", "Edit")], now));
+  let s = r.read(now + 1000);
+  assert.deepEqual(s.sessions.map((x) => [x.id, x.active, x.scene, x.model, x.since]), [["u1", true, "coding", "claude-opus-5-6", now]]);
+  // the end of the turn is the end of the work
+  appendFileSync(f, result("1") + asst([{ type: "text", text: "done" }], now + 2000).replace('"id":"msg_1"', '"id":"msg_1","stop_reason":"end_turn"'));
+  s = r.read(now + 3000);
+  assert.deepEqual([s.sessions.length, s.outcome?.kind], [0, "done"]);
+  // a turn that was cut off does not stay forever
+  appendFileSync(f, say(now + 4000, "again"));
+  assert.equal(r.read(now + 5000).sessions.length, 1);
+  assert.equal(r.read(now + 4000 + 11 * 60_000).sessions.length, 0);
+
+  // listed without a status: the transcript decides
+  const put = (pid: number) => writeFileSync(join(home, "sessions", `${pid}.json`), JSON.stringify({ pid, sessionId: "s1", cwd: "C:\\x", startedAt: now - 1000 }));
+  put(1);
+  writeFileSync(join(proj, "s1.jsonl"), say(now, "do it"));
+  const r2 = new SessionReader(home, (pid) => pid === 1);
+  assert.deepEqual(r2.read(now + 1000).sessions.find((x) => x.id === "s1")?.active, true);
+  // closed in the middle of its work: gone at once, although its transcript has no end
+  rmSync(join(home, "sessions", "1.json"));
+  assert.equal(r2.read(now + 12_000).sessions.find((x) => x.id === "s1"), undefined);
+  put(2);
+  assert.equal(new SessionReader(home, () => false).read(now + 8000).sessions.find((x) => x.id === "s1"), undefined);
 });
 
 test("card: one task, team, several, waiting, idle, closed", () => {

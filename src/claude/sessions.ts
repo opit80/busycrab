@@ -30,6 +30,9 @@ export interface Snapshot {
 /** A subagent that has not written to its file for this long counts as finished (or dead). */
 const AGENT_STALE_MS = 5 * 60_000;
 const LOCATE_MS = 30_000;
+/** Sessions that are missing from ~/.claude/sessions are looked for this often, among transcripts written in this time. */
+const UNLISTED_MS = 10_000;
+const UNLISTED_AGE_MS = 10 * 60_000;
 
 export const claudeHome = (): string => process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
 
@@ -47,6 +50,7 @@ interface Tracked {
   locatedAt: number;
   wasActive: boolean | null;
   finished: Set<string>;
+  listed: boolean;
 }
 
 export class SessionReader {
@@ -54,6 +58,10 @@ export class SessionReader {
   #tracked = new Map<string, Tracked>();
   #outcome: Snapshot["outcome"] = null;
   #lastModel: string | null = null;
+  #unlisted = new Map<string, string>();
+  #unlistedAt = 0;
+  /** When a listed session ended. Closed in the middle of its work, it must not count as an unlisted one. */
+  #ended = new Map<string, number>();
   readonly #alive: (pid: number) => boolean;
 
   constructor(home = claudeHome(), isAlive = alive) {
@@ -71,6 +79,27 @@ export class SessionReader {
       if (!best || m > best.m) best = { p, m };
     }
     return best?.p ?? null;
+  }
+
+  /** The desktop app runs some sessions without listing them; only their transcripts show that they work. */
+  #findUnlisted(listed: Set<string>, now: number): Map<string, string> {
+    if (now - this.#unlistedAt < UNLISTED_MS && now >= this.#unlistedAt) return this.#unlisted;
+    this.#unlistedAt = now;
+    this.#unlisted = new Map();
+    try {
+      const root = join(this.home, "projects");
+      for (const d of readdirSync(root, { withFileTypes: true })) {
+        if (!d.isDirectory()) continue;
+        for (const f of readdirSync(join(root, d.name))) {
+          const id = f.slice(0, -6);
+          if (!f.endsWith(".jsonl") || listed.has(id)) continue;
+          if (now - statSync(join(root, d.name, f)).mtimeMs < UNLISTED_AGE_MS) this.#unlisted.set(id, join(root, d.name, f));
+        }
+      }
+    } catch {
+      /* no projects yet, or a file went away meanwhile */
+    }
+    return this.#unlisted;
   }
 
   #agents(t: Tracked, startedAt: number, now: number): Array<string | null> {
@@ -97,6 +126,17 @@ export class SessionReader {
     return out;
   }
 
+  /** Remembers the model, and how the work ended when it just did. */
+  #follow(t: Tracked, active: boolean, now: number): void {
+    const model = t.transcript?.model ?? null;
+    if (active) this.#lastModel = model ?? this.#lastModel;
+    if (t.wasActive && !active && !t.transcript?.interrupted) {
+      const failed = (t.transcript?.errorAt ?? 0) > now - 60_000;
+      this.#outcome = { kind: failed ? "error" : "done", at: now, model };
+    }
+    t.wasActive = active;
+  }
+
   read(now = Date.now()): Snapshot {
     const boot = now - uptime() * 1000 - 60_000;
     const sessions: LiveSession[] = [];
@@ -115,13 +155,19 @@ export class SessionReader {
       } catch {
         continue;
       }
-      if (typeof s.sessionId !== "string" || !(s.startedAt > boot) || !this.#alive(s.pid)) continue;
+      if (typeof s.sessionId !== "string") continue;
+      if (!(s.startedAt > boot) || !this.#alive(s.pid)) {
+        if (!this.#ended.has(s.sessionId)) this.#ended.set(s.sessionId, now);
+        continue;
+      }
       if (/[\\/]\.claude[\\/]spares[\\/]/.test(String(s.cwd))) continue; // an empty session that was started in advance
       live.add(s.sessionId);
+      this.#ended.delete(s.sessionId);
       firstStart = firstStart === null ? s.startedAt : Math.min(firstStart, s.startedAt);
 
       let t = this.#tracked.get(s.sessionId);
-      if (!t) this.#tracked.set(s.sessionId, (t = { transcript: null, locatedAt: 0, wasActive: null, finished: new Set() }));
+      if (!t) this.#tracked.set(s.sessionId, (t = { transcript: null, locatedAt: 0, wasActive: null, finished: new Set(), listed: true }));
+      t.listed = true;
       if (now - t.locatedAt > (t.transcript ? LOCATE_MS : 2000)) {
         t.locatedAt = now;
         const p = this.#locate(s.sessionId);
@@ -134,16 +180,28 @@ export class SessionReader {
       }
       const agents = this.#agents(t, s.startedAt, now);
       const waiting = s.status === "waiting";
-      const active = s.status === "busy" || waiting || agents.length > 0;
+      const active = s.status === "busy" || waiting || agents.length > 0 || (s.status === undefined && (t.transcript?.working(now) ?? false));
       const model = t.transcript?.model ?? null;
       const since = s.promptedAt ?? s.statusUpdatedAt ?? s.startedAt;
-      if (active) this.#lastModel = model ?? this.#lastModel;
-      if (t.wasActive && !active && !t.transcript?.interrupted) {
-        const failed = (t.transcript?.errorAt ?? 0) > now - 60_000;
-        this.#outcome = { kind: failed ? "error" : "done", at: now, model };
-      }
-      t.wasActive = active;
+      this.#follow(t, active, now);
       sessions.push({ id: s.sessionId, active, scene: waiting ? "waiting" : (t.transcript?.scene(now) ?? "thinking"), model, since, agents, progress: t.transcript?.plan.progress ?? null, project: basename(String(s.cwd).replace(/\\/g, "/")) });
+    }
+    for (const [id, t] of this.#tracked) if (t.listed && !live.has(id) && !this.#ended.has(id)) this.#ended.set(id, now);
+    for (const [id, path] of this.#findUnlisted(live, now)) {
+      if (live.has(id)) continue;
+      let t = this.#tracked.get(id);
+      if (!t) this.#tracked.set(id, (t = { transcript: new Transcript(path), locatedAt: now, wasActive: null, finished: new Set(), listed: false }));
+      t.listed = false;
+      try {
+        t.transcript?.poll();
+      } catch {
+        continue;
+      }
+      live.add(id);
+      const x = t.transcript;
+      const active = x !== null && x.working(now) && x.lineAt > (this.#ended.get(id) ?? 0);
+      this.#follow(t, active, now);
+      if (x && active) sessions.push({ id, active, scene: x.scene(now), model: x.model, since: x.turnAt ?? now, agents: this.#agents(t, x.turnAt ?? now, now), progress: x.plan.progress, project: "" });
     }
     for (const id of this.#tracked.keys()) if (!live.has(id)) this.#tracked.delete(id);
     return { sessions, firstStart, outcome: this.#outcome, lastModel: this.#lastModel };
