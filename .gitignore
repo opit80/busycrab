@@ -1,0 +1,10 @@
+node_modules/
+/art/
+/dist/
+*.log
+
+# built by npm run tray and npm run app
+/tray/busycrab.exe
+/app/busycrab-app.exe
+/app/target/
+/THIRD-PARTY-NOTICES.txt

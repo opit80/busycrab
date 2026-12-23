@@ -1,0 +1,57 @@
+[package]
+name = "busycrab-app"
+version = "1.0.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.99"
+description = "Desktop window for Busycrab, the Discord Rich Presence for Claude"
+publish = false
+
+[features]
+# Developer build that draws pages to PNG files; see src/shot.rs.
+shot = ["gpui_platform/test-support"]
+
+[dependencies]
+async-channel = "2"
+# gpui-pre is Zed's GPUI as packaged by the gpui-component authors. gpui 0.3.0 with
+# gpui-component 1.x needs Rust 1.100; this is the newest pair that builds with 1.99.
+gpui = { package = "gpui-pre", version = "=0.3.14", default-features = false, features = ["windows-manifest"] }
+gpui-base = "=0.11.0"
+gpui-component = "=0.11.0"
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", default-features = false }
+image = { version = "0.25", default-features = false, features = ["gif", "png"] }
+raw-window-handle = "0.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[dependencies.windows]
+version = "0.62"
+features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+]
+
+[build-dependencies]
+embed-resource = "3"
+
+[dev-dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.release]
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true

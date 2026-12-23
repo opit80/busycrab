@@ -1,0 +1,44 @@
+# A tag such as v1.0.0 builds the zip and puts it into a draft release, to be checked and published by hand.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: opit80/claude-rpc-art
+          path: art
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: rustup toolchain install 1.99.0 --profile minimal && rustup default 1.99.0
+      - run: npm run tray && npm run app
+      - run: npm run notices
+      - name: Pack
+        run: |
+          $name = "Busycrab-$($env:GITHUB_REF_NAME.TrimStart('v'))-windows-x64"
+          git archive --format=tar --prefix=Busycrab/ -o files.tar HEAD src scripts tray package.json README.md LICENSE setup.cmd uninstall.cmd
+          tar -xf files.tar
+          Remove-Item art/.git -Recurse -Force
+          Move-Item art Busycrab/art
+          New-Item -ItemType Directory Busycrab/app | Out-Null
+          Copy-Item tray/busycrab.exe Busycrab/tray/
+          Copy-Item app/busycrab-app.exe Busycrab/app/
+          Copy-Item THIRD-PARTY-NOTICES.txt Busycrab/
+          Compress-Archive Busycrab "$name.zip" -CompressionLevel Fastest
+          "zip=$name.zip" >> $env:GITHUB_ENV
+      - run: gh release create $env:GITHUB_REF_NAME $env:zip --draft --verify-tag --generate-notes --title "Busycrab $($env:GITHUB_REF_NAME.TrimStart('v'))"
+        env:
+          GH_TOKEN: ${{ github.token }}

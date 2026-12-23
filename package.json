@@ -1,0 +1,31 @@
+{
+  "name": "busycrab",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Animated Discord Rich Presence for the Claude desktop app and Claude Code",
+  "type": "module",
+  "license": "MIT",
+  "repository": "github:opit80/busycrab",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "setup": "node src/cli.ts setup",
+    "start": "node src/cli.ts run",
+    "doctor": "node src/cli.ts doctor",
+    "check": "tsc",
+    "test": "node --test test/*.test.ts",
+    "tray": "node scripts/build-tray.ts",
+    "app": "node scripts/build-app.ts",
+    "art": "node scripts/build-art.ts",
+    "icons": "node scripts/build-icons.ts",
+    "notices": "node scripts/notices.ts"
+  },
+  "optionalDependencies": {
+    "@resvg/resvg-js": "^2.6.2"
+  },
+  "devDependencies": {
+    "@types/node": "^24.19.5",
+    "typescript": "^7.1.2"
+  }
+}

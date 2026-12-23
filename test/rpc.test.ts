@@ -1,0 +1,510 @@
+import assert from "node:assert/strict";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { artUrl, bar, type Card, decide, modelName, plain, themeAt, toActivity } from "../src/card.ts";
+import { type LiveSession, SessionReader, type Snapshot } from "../src/claude/sessions.ts";
+import { classifyCommand, classifyTool, Plan, Transcript } from "../src/claude/transcript.ts";
+import { Celebrations, isMilestone } from "../src/celebrate.ts";
+import { costOf } from "../src/claude/price.ts";
+import { dayKey, type History, type Usage, UsageScanner } from "../src/claude/usage.ts";
+import { statsView, ticks } from "../src/stats.ts";
+import { rankOf } from "../src/rank.ts";
+import { DOCTOR } from "../src/doctor-text.ts";
+import { type Config, DEFAULTS, mergeConfig } from "../src/config.ts";
+import { Steady } from "../src/daemon.ts";
+import { LANGS, LOCALES, systemLang, Tongue } from "../src/i18n.ts";
+import { autostartEnabled, isHidden, panelFor, patchFor, setAutostart } from "../src/menu.ts";
+import { ALL_ART, renderFrame, THEMES } from "../src/render/scenes.ts";
+
+const tmp = () => mkdtempSync(join(tmpdir(), "crpc-"));
+const now = new Date(2026, 5, 10, 14).getTime();
+const iso = (ms: number) => new Date(ms).toISOString();
+const asst = (blocks: unknown[], ms = now, extra = {}, usage = {}) =>
+  JSON.stringify({ type: "assistant", timestamp: iso(ms), ...extra, message: { id: "msg_1", model: "claude-opus-5-6", content: blocks, usage } }) + "\n";
+const tool = (id: string, name: string, input = {}) => ({ type: "tool_use", id, name, input });
+const result = (id: string, ms = now) => JSON.stringify({ type: "user", timestamp: iso(ms), message: { content: [{ type: "tool_result", tool_use_id: id }] } }) + "\n";
+
+const session = (o: Partial<LiveSession> = {}): LiveSession => ({ id: "a", active: true, scene: "coding", model: "claude-opus-5-6", since: now - 5000, agents: [], project: "secret-project", progress: null, ...o });
+const snap = (sessions: LiveSession[], o: Partial<Snapshot> = {}): Snapshot => ({ sessions, firstStart: now - 1e6, outcome: null, lastModel: "claude-opus-5-6", ...o });
+const usage: Usage = { month: 5.32e9, today: 4.43e8, output: 1, cachedPct: 98, streak: 12, record: 1.1e9, total: 2.33e10, last24: { tokens: 4.43e8, cost: 412.4, minutes: 380, added: 1204, removed: 310 } };
+
+const TR_CFG: Config = { ...DEFAULTS, lang: "tr", cardLang: "tr", tone: "playful" };
+
+test("commands and tools map to the right scene", () => {
+  assert.equal(classifyCommand("npm test"), "testing");
+  assert.equal(classifyCommand("npx tsc --noEmit"), "testing");
+  assert.equal(classifyCommand('git commit -m "x" && git push'), "shipping");
+  assert.equal(classifyCommand("cd /x && grep -n foo bar"), "reading");
+  assert.equal(classifyCommand("git status"), "reading");
+  assert.equal(classifyCommand("cat > a.ts <<'E'\nnpm test\ngit push\nE\n"), "coding");
+  assert.equal(classifyCommand("cat > a.ts <<'E'\nfoo\nE\nnpm test"), "testing");
+  assert.equal(classifyCommand("ffmpeg -i a b"), "terminal");
+  assert.equal(classifyCommand("npm install react"), "installing");
+  assert.equal(classifyCommand("npm ci"), "installing");
+  assert.equal(classifyCommand("npm run build"), "building");
+  assert.equal(classifyCommand("cargo build --release"), "building");
+  assert.equal(classifyCommand("npm run dev"), "terminal");
+  assert.equal(classifyTool("Edit"), "coding");
+  assert.equal(classifyTool("mcp__Claude_Browser__navigate"), "web");
+  assert.equal(classifyTool("mcp__ccd_turn__update_plan"), null);
+  assert.equal(classifyTool("AskUserQuestion"), "waiting");
+  assert.equal(classifyTool("mcp__figma__get"), "tools");
+});
+
+test("transcript: running tool, sticky scene, half a line, interruption", () => {
+  const f = join(tmp(), "t.jsonl");
+  writeFileSync(f, asst([tool("1", "Edit")]));
+  const t = new Transcript(f);
+  t.poll();
+  assert.equal(t.scene(now + 60_000), "coding");
+  assert.equal(t.model, "claude-opus-5-6");
+  appendFileSync(f, result("1"));
+  t.poll();
+  assert.equal(t.scene(now + 1000), "coding");
+  assert.equal(t.scene(now + 60_000), "thinking");
+  const line = asst([tool("2", "AskUserQuestion")]);
+  appendFileSync(f, line.slice(0, 40));
+  t.poll();
+  assert.equal(t.scene(now + 60_000), "thinking");
+  appendFileSync(f, line.slice(40));
+  t.poll();
+  assert.equal(t.scene(now), "waiting");
+  appendFileSync(f, JSON.stringify({ type: "user", timestamp: iso(now), message: { content: "[Request interrupted by user]" } }) + "\n");
+  t.poll();
+  assert.equal(t.interrupted, true);
+  assert.equal(t.scene(now), "thinking");
+});
+
+test("sessions: subagents, end, error and dead processes", () => {
+  const home = tmp();
+  const proj = join(home, "projects", "p");
+  mkdirSync(join(proj, "s1", "subagents"), { recursive: true });
+  mkdirSync(join(home, "sessions"));
+  const put = (pid: number, id: string, status: string) =>
+    writeFileSync(join(home, "sessions", `${pid}.json`), JSON.stringify({ pid, sessionId: id, cwd: "C:\\x\\demo", startedAt: now - 1000, status, promptedAt: now - 500 }));
+  put(1, "s1", "busy");
+  put(2, "olu", "busy");
+  writeFileSync(join(proj, "s1.jsonl"), asst([tool("1", "Read")]));
+  writeFileSync(join(proj, "s1", "subagents", "agent-1.jsonl"), "");
+  writeFileSync(join(proj, "s1", "subagents", "agent-1.meta.json"), JSON.stringify({ model: "claude-haiku-5-5" }));
+  const r = new SessionReader(home, (pid) => pid === 1);
+  let s = r.read(now);
+  assert.equal(s.sessions.length, 1);
+  assert.deepEqual(s.sessions[0]!.agents, ["claude-haiku-5-5"]);
+  assert.equal(s.sessions[0]!.scene, "reading");
+  assert.equal(s.outcome, null);
+  writeFileSync(join(proj, "s1", "subagents", "agent-1.meta.json"), JSON.stringify({ finished: true }));
+  put(1, "s1", "idle");
+  s = r.read(now + 1000);
+  assert.equal(s.outcome?.kind, "done");
+  put(1, "s1", "busy");
+  r.read(now + 2000);
+  appendFileSync(join(proj, "s1.jsonl"), asst([], now + 2500, { isApiErrorMessage: true }));
+  put(1, "s1", "idle");
+  assert.equal(r.read(now + 3000).outcome?.kind, "error");
+});
+
+test("card: one task, team, several, waiting, idle, closed", () => {
+  const d = (s: Snapshot, cfg = TR_CFG) => decide(cfg, s, usage, now - 9e6, now);
+  assert.equal(d(snap([session()]))!.art, "coding");
+  assert.deepEqual(d(snap([session()]))!.lines, ["Opus 5.6", "⚡ 443 milyon token · ≈$412 · son 24 saat", "⏱️ 6 sa 20 dk · son 24 saat", "✏️ Satır +1.204 −310 · son 24 saat", "🔥 12 günlük seri"]);
+  const team = d(snap([session({ agents: ["claude-haiku-5-5", "claude-haiku-5-5", "claude-sonnet-5-6"] })]))!;
+  assert.equal(team.art, "team-3");
+  assert.equal(team.lines[0], "Opus 5.6 → 2 Haiku · 1 Sonnet");
+  assert.equal(d(snap(Array.from({ length: 9 }, () => session())))!.art, "multi-7");
+  assert.equal(d(snap([session(), session({ scene: "waiting" })]))!.art, "waiting");
+  assert.equal(d(snap([session({ active: false })]))!.art, "idle");
+  assert.equal(d(snap([], { outcome: { kind: "done", at: now - 1000, model: null } }))!.art, "done");
+  assert.equal(d(snap([], { outcome: { kind: "done", at: now - 1e6, model: null } }))!.art, "idle");
+  assert.equal(decide(TR_CFG, snap([], { firstStart: null }), usage, null, now), null);
+  assert.equal(d(snap([session()]))!.start, now - 9e6);
+  assert.equal(d(snap([session()]), { ...TR_CFG, elapsedFrom: "work" })!.start, now - 5000);
+});
+
+test("the project name stays off the card by default", () => {
+  const card = decide(TR_CFG, snap([session()]), usage, now, now)!;
+  assert.ok(!JSON.stringify(toActivity(TR_CFG, card, usage, now)).includes("secret-project"));
+  assert.ok(decide({ ...TR_CFG, showProject: true }, snap([session()]), usage, now, now)!.lines[0]!.includes("secret-project"));
+});
+
+test("names, picture addresses and merging of settings", () => {
+  assert.equal(modelName("claude-opus-5-6[1m]"), "Opus 5.6");
+  assert.equal(modelName("claude-haiku-4-5-20251001"), "Haiku 4.5");
+  assert.equal(new Tongue("tr").compact(27_700_000).text, "27,7 milyon");
+  assert.equal(new Tongue("en").compact(27_700_000).text, "27.7M");
+  for (const id of ALL_ART) assert.ok(artUrl({ ...TR_CFG, artBaseUrl: "" }, id).startsWith(DEFAULTS.artBaseUrl));
+  assert.equal(artUrl({ ...TR_CFG, artBaseUrl: "https://x.y/a/" }, "team-7"), "https://x.y/a/day/team-7.gif?v=3");
+  const c = mergeConfig({ lang: "xx", rotateSec: "5", showProject: true, yok: 1 });
+  assert.deepEqual([c.lang, c.rotateSec, c.showProject], ["auto", 20, true]);
+});
+
+test("usage: repeats count once, appending is incremental, the cache resumes", async () => {
+  const root = tmp();
+  const u = { input_tokens: 10, cache_read_input_tokens: 90, cache_creation_input_tokens: 0, output_tokens: 1 };
+  writeFileSync(join(root, "a.jsonl"), asst([], now, {}, u) + asst([], now, {}, { ...u, output_tokens: 5 }));
+  writeFileSync(join(root, "kopya.jsonl"), asst([], now, {}, u));
+  const cache = join(root, "c", "cache.json");
+  const s = new UsageScanner(root, cache);
+  await s.scan(now);
+  assert.equal(s.summary(now)!.month, 105);
+  assert.equal(s.summary(now)!.cachedPct, 90);
+  assert.equal(s.summary(now)!.streak, 1);
+  const s2 = new UsageScanner(root, cache);
+  appendFileSync(join(root, "a.jsonl"), asst([], now, {}, u).replace("msg_1", "msg_2"));
+  await s2.scan(now);
+  assert.equal(s2.summary(now)!.today, 206);
+});
+
+test("quick tool changes do not flicker, urgent states do not wait", () => {
+  const card = (art: Card["art"]): Card => ({ state: art as Card["state"], art, details: art, lines: [art], hover: "", start: 0, costume: null });
+  const s = new Steady();
+  assert.equal(s.pick(card("coding"), 0).art, "coding");
+  assert.equal(s.pick(card("terminal"), 1000).art, "coding");
+  assert.equal(s.pick(card("terminal"), 5000).art, "coding");
+  assert.equal(s.pick(card("terminal"), 7500).art, "terminal");
+  assert.equal(s.pick(card("waiting"), 7600).art, "waiting");
+});
+
+test("every picture draws without broken numbers", () => {
+  for (const th of THEMES) for (const id of ALL_ART) for (const t of [0, 0.37, 0.99]) assert.doesNotMatch(renderFrame(id, t, 320, th), /NaN|undefined|Infinity/);
+});
+
+test("step list: list, advance, out of order, end", () => {
+  const p = new Plan();
+  const U = "mcp__ccd_turn__update_plan";
+  assert.equal(p.progress, null);
+  p.apply(U, { items: [{ status: "in_progress" }, { status: "pending" }, { status: "pending" }, { status: "pending" }] });
+  assert.deepEqual(p.progress, { done: 0, total: 4 });
+  p.apply(U, { advance: true });
+  p.apply(U, { done: [3], start: 4 });
+  assert.deepEqual(p.progress, { done: 2, total: 4 });
+  p.apply("mcp__ccd_turn__wrap_up", {});
+  assert.deepEqual(p.progress, { done: 4, total: 4 });
+  p.apply("TodoWrite", { todos: [{ status: "completed" }, { status: "pending" }] });
+  assert.deepEqual(p.progress, { done: 1, total: 2 });
+  assert.equal(bar({ done: 2, total: 4 }), "▰▰▱▱");
+  assert.equal(bar({ done: 11, total: 12 }), "▰▰▰▰▰▰▰▱");
+  assert.equal(bar({ done: 12, total: 12 }), "▰▰▰▰▰▰▰▰");
+});
+
+test("progress is on the card, the text of the steps is not", () => {
+  const f = join(tmp(), "t.jsonl");
+  writeFileSync(f, asst([tool("1", "mcp__ccd_turn__update_plan", { items: [{ content: "SECRET", status: "completed" }, { content: "SECRET", status: "in_progress" }] })]));
+  const t = new Transcript(f);
+  t.poll();
+  const card = decide(TR_CFG, snap([session({ progress: t.plan.progress })]), usage, now, now)!;
+  assert.deepEqual(card.lines.slice(0, 3), ["▰▱ 1/2 adım", "Opus 5.6", "▰▱ 1/2 adım"]);
+  assert.ok(!JSON.stringify(card).includes("SECRET"));
+  appendFileSync(f, JSON.stringify({ type: "user", timestamp: iso(now), message: { content: "<task-notification>" } }) + "\n");
+  t.poll();
+  assert.ok(t.plan.progress);
+  appendFileSync(f, JSON.stringify({ type: "user", timestamp: iso(now), message: { content: "yeni iş" } }) + "\n");
+  t.poll();
+  assert.equal(t.plan.progress, null);
+});
+
+test("themes follow the clock and the date", () => {
+  const at = (mo: number, d: number, h: number) => themeAt(new Date(2026, mo - 1, d, h).getTime());
+  assert.deepEqual([at(6, 1, 5), at(6, 1, 6), at(6, 1, 11), at(6, 1, 22)], ["night", "morning", "day", "night"]);
+  assert.deepEqual([at(12, 19, 12), at(12, 20, 12), at(12, 31, 23), at(1, 3, 8), at(1, 4, 12)], ["day", "snow", "snow", "snow", "day"]);
+});
+
+test("panel: hiding, snoozing, statistics and settings", () => {
+  const c = { ...TR_CFG };
+  const card = decide(c, snap([session({ progress: { done: 2, total: 5 } })]), usage, now, now);
+  const ui = (x = c) => panelFor(x, { now, connected: true, user: "ada", card, usage, autostart: true });
+  assert.deepEqual([ui().summary, ui().details, ui().line, ui().art], ["Kod yazıyor", "Kod yazıyor", "Opus 5.6", "day/coding-opus.gif"]);
+  assert.deepEqual(ui().progress, { done: 2, total: 5, label: "2/5" });
+  assert.deepEqual(ui().stats.map((s) => s.value), ["443 milyon", "6:20", "12 gün"]);
+  assert.deepEqual(ui({ ...c, lang: "en" }).stats[0], { label: "24 hours", value: "443M" });
+  // every button of the panel does something
+  for (const id of [...ui().chips.items, ...ui().look.items, ...ui().tone.items, ...ui().switches].map((x) => x.id)) assert.ok(id === "autostart" || patchFor(id, c, now), id);
+  const off = { ...c, ...patchFor("show", c, now) };
+  assert.equal(isHidden(off, now), true);
+  assert.deepEqual([ui(off).visible, ui(off).show.checked], [false, false]);
+  assert.equal(isHidden({ ...off, ...patchFor("show", off, now) }, now), false);
+  const nap = { ...c, ...patchFor("snooze", c, now) };
+  assert.equal(isHidden(nap, now + 59 * 60_000), true);
+  assert.equal(isHidden(nap, now + 61 * 60_000), false);
+  assert.equal(ui(nap).snooze.label, "Şimdi göster");
+  assert.match(ui(nap).note, /^1 sa kaldı · dönüş \d\d:\d\d$/);
+  assert.deepEqual([ui().state, ui().note, ui(off).state, ui(nap).state], ["live", "ada hesabında", "hidden", "hidden"]);
+  assert.equal(panelFor(c, { now, connected: false, user: null, card, usage, autostart: true }).state, "waiting");
+  const a = toActivity(c, card!, usage, now);
+  const shown = panelFor(c, { now, connected: true, user: "ada", card, usage, autostart: true, activity: a }).discord;
+  assert.deepEqual([shown.heading, shown.name, shown.details, shown.state, shown.hover, shown.badge], [LOCALES[c.cardLang === "auto" ? "en" : c.cardLang].playing, a.name, a.details, a.state, a.assets!.large_text, "rank-3.png"]);
+  const gone = panelFor(c, { now, connected: true, user: "ada", card: null, usage, autostart: true });
+  assert.deepEqual([gone.state, gone.visible, gone.status, gone.note, gone.summary, gone.details], ["closed", false, "Claude kapalı", "Claude açılınca görünecek", "Claude kapalı", ""]);
+  const quiet = panelFor(c, { now, connected: true, user: "ada", card: null, usage, autostart: true, open: true });
+  assert.deepEqual([quiet.state, quiet.visible, quiet.status], ["hidden", false, "Kart gizli"]);
+  assert.equal(isHidden({ ...nap, ...patchFor("snooze", nap, now) }, now), false);
+  assert.deepEqual(patchFor("showProject", c, now), { showProject: true });
+  assert.deepEqual(patchFor("lang:en", c, now), { lang: "en" });
+  assert.deepEqual(patchFor("friends", c, now), { statusDisplay: "details" });
+  assert.equal(patchFor("clientId", c, now), null);
+  assert.equal(plain("🎪 3 işi birden yürütüyor"), "3 işi birden yürütüyor");
+});
+
+test("costumes follow the model, scenes with their own hat are shared", () => {
+  const url = (o: Partial<LiveSession>, cfg = DEFAULTS) => toActivity(cfg, decide(cfg, snap([session(o)]), usage, now, now)!, usage, now).assets!.large_image!;
+  assert.match(url({}), /\/day\/coding-opus\.gif/);
+  assert.match(url({ model: "claude-haiku-5-5", scene: "web" }), /\/day\/web-haiku\.gif/);
+  assert.match(url({ model: null }), /\/day\/coding\.gif/);
+  assert.match(url({ scene: "tools" }), /\/day\/tools\.gif/);
+  assert.match(url({ agents: [null, null] }), /\/day\/team-2-opus\.gif/);
+  assert.match(url({}, { ...TR_CFG, costumes: false }), /\/day\/coding\.gif/);
+});
+
+test("celebrations: record and streak once a day, never over the waiting scene", () => {
+  const f = join(tmp(), "c.json");
+  const c = new Celebrations(f);
+  const big = { ...usage, today: 1.2e9 };
+  assert.equal(c.current(usage, now, 1000), null);
+  assert.equal(c.current(big, now, 1000), "record");
+  assert.equal(c.current(big, now + 999, 1000), "record");
+  assert.equal(c.current(big, now + 1001, 1000), null);
+  assert.equal(new Celebrations(f).current(big, now + 2000, 1000), null);
+  assert.equal(new Celebrations(null).current({ ...usage, streak: 50 }, now, 1000), "streak");
+  assert.equal(new Celebrations(null).current({ ...usage, record: 0, today: 5 }, now, 1000), null);
+  assert.deepEqual([7, 8, 100, 125, 150, 365].map(isMilestone), [true, false, true, false, true, true]);
+  const card = decide(TR_CFG, snap([session()]), big, now, now, "record")!;
+  assert.deepEqual([card.art, card.details, card.lines[0]], ["record", "🏆 Yeni günlük rekor!", "⚡ 1,2 milyar token · bugün"]);
+  assert.equal(decide(TR_CFG, snap([session({ scene: "waiting" })]), big, now, now, "record")!.art, "waiting");
+});
+
+test("the first scan reads the whole history: streaks over 30 days, record and time", async () => {
+  const root = tmp();
+  const day = 86_400_000;
+  let out = "";
+  for (let i = 0; i < 45; i++) out += asst([], now - i * day, {}, { input_tokens: i === 40 ? 900 : 10, output_tokens: 1 }).replace("msg_1", `m${i}`);
+  for (const m of [3, 6, 60]) out += asst([], now - m * 60_000, {}, { input_tokens: 1, output_tokens: 0 }).replace("msg_1", `d${m}`);
+  writeFileSync(join(root, "a.jsonl"), out);
+  const s = new UsageScanner(root, null);
+  await s.scan(now);
+  const u = s.summary(now)!;
+  assert.deepEqual([u.streak, u.record, u.last24.minutes], [45, 901, 8]);
+});
+
+test("languages: every text is there, placeholders intact, card lines short", () => {
+  const walk = (a: unknown, b: unknown, at: string): void => {
+    if (typeof b === "string") {
+      const marks = (x: string) => (x.match(/\{\w+\}/g) ?? []).sort().join();
+      const text = typeof a === "string" ? [a] : Object.values(a as object);
+      for (const x of text) {
+        assert.ok(x && x.length < (at.endsWith("Fix") ? 280 : 70), at);
+        assert.equal(marks(x), marks(b), at);
+      }
+    } else for (const [k, v] of Object.entries(b as object)) if (k !== "one") walk(typeof a === "string" ? a : ((a as Record<string, unknown>)[k] ?? a), v, `${at}.${k}`);
+  };
+  assert.ok(LANGS.length >= 16);
+  for (const l of LANGS) {
+    walk(LOCALES[l], LOCALES.en, l);
+    walk(DOCTOR[l], DOCTOR.en, `${l} doctor`);
+    assert.equal(LOCALES[l].musing.length, 6);
+    const c = { ...DEFAULTS, cardLang: l };
+    const card = decide(c, snap([session({ agents: ["claude-sonnet-5-6", null], progress: { done: 1, total: 3 } })]), usage, now, now)!;
+    for (const x of [card.details, ...card.lines]) assert.ok(x.length <= 60 && !/[{}]|undefined/.test(x), `${l}: ${x}`);
+  }
+});
+
+test("the language is picked by itself, English for unknown ones", () => {
+  const pick = (env: Record<string, string>) => systemLang(env as NodeJS.ProcessEnv);
+  assert.equal(pick({ BUSYCRAB_LANG: "tr-TR", LANG: "de_DE.UTF-8" }), "tr");
+  assert.equal(pick({ LANG: "pt_BR.UTF-8" }), "pt");
+  assert.equal(pick({ BUSYCRAB_LANG: "zh-Hans-CN" }), "zh");
+  assert.equal(pick({ BUSYCRAB_LANG: "sv-SE" }), "en");
+  assert.equal(new Tongue("ru").plural(LOCALES.ru.agents, 22), "22 субагента");
+  assert.equal(new Tongue("ja").compact(5.32e9).text, "53.2億");
+  assert.deepEqual(patchFor("lang:auto", DEFAULTS, now), { lang: "auto" });
+  assert.deepEqual(patchFor("card:tr", DEFAULTS, now), { cardLang: "tr" });
+  // the card is English by default, the panel is separate
+  assert.equal(decide({ ...DEFAULTS, lang: "tr" }, snap([session()]), null, now, now)!.details, "Writing code");
+  assert.equal(patchFor("lang:xx", DEFAULTS, now), null);
+});
+
+test("tone: no emoji in plain, own titles in chaotic, same lines at night", () => {
+  const night = new Date(2026, 5, 10, 23, 30).getTime();
+  const at = (tone: Config["tone"], when = now) => decide({ ...DEFAULTS, tone }, snap([session()]), usage, when, when)!;
+  assert.equal(at("plain").details, "Writing code");
+  assert.equal(at("chaotic").details, "⌨️ Coding without a seatbelt");
+  for (const tone of ["plain", "playful", "chaotic"] as const) assert.deepEqual(at(tone, night).lines, at(tone).lines);
+  assert.doesNotMatch(at("plain").lines.join(""), /\p{Extended_Pictographic}/u);
+});
+
+test("own texts: title, own line, numbers and reset", () => {
+  let c: Config = { ...DEFAULTS };
+  const set = (cmd: string) => void (c = { ...c, ...patchFor(cmd, c, now) });
+  set("text:coding=  Kendi   yazım = 🦀 ");
+  set("text:ownLine={rank}, {tokens}, {streak}, {yok}");
+  set("text:appName=Atölyem");
+  const card = decide(c, snap([session()]), usage, now, now)!;
+  assert.equal(card.details, "Kendi yazım = 🦀");
+  assert.ok(card.lines.includes("Master, 443M, 12, {yok}"), card.lines.join(" / "));
+  assert.equal(c.appName, "Atölyem");
+  set("text:coding=");
+  assert.deepEqual(c.texts, {});
+  assert.equal(patchFor("text:clientId=1", c, now), null);
+  assert.equal((patchFor(`text:done=${"a".repeat(500)}`, c, now)!.texts as Record<string, string>).done!.length, 120);
+  set("text-reset");
+  assert.deepEqual([c.ownLine, c.appName], ["", DEFAULTS.appName]);
+});
+
+test("rank thresholds", () => {
+  assert.deepEqual([0, 1e8 - 1, 1e8, 2.33e10, 1e12].map((n) => rankOf(n).level), [0, 0, 1, 3, 5]);
+  assert.equal(rankOf(1e12).next, null);
+});
+
+test("start with Windows: the file has the path of this copy", { skip: process.platform !== "win32" }, () => {
+  const old = process.env.APPDATA;
+  process.env.APPDATA = mkdtempSync(join(tmpdir(), "busycrab-"));
+  try {
+    const dir = join(process.env.APPDATA, "Microsoft/Windows/Start Menu/Programs/Startup");
+    mkdirSync(dir, { recursive: true });
+    setAutostart(true);
+    assert.equal(autostartEnabled(), true);
+    const text = readFileSync(join(dir, "busycrab.vbs"), "utf16le");
+    assert.match(text, /^\ufeffCreateObject\("WScript\.Shell"\)\.Run """[A-Z]:\\.+\\tray\\busycrab\.exe""", 0, False\r\n$/);
+    setAutostart(false);
+    assert.equal(autostartEnabled(), false);
+  } finally {
+    process.env.APPDATA = old;
+  }
+});
+
+test("daily chart: no missing days, models add up, the axis covers the highest day", () => {
+  const day = (n: number) => dayKey(now - n * 86_400_000);
+  const h: History = {
+    days: { [day(0)]: 300, [day(2)]: 700, [day(9)]: 500, [day(120)]: 100 },
+    hours: {}, lines: { [day(0)]: [12, 3] as [number, number] }, worked: { [day(0)]: 95 }, costs: { [day(0)]: 1.5, [day(2)]: 2 },
+    models: { [day(0)]: { "claude-opus-5-6": 200, "claude-haiku-5-5": 100 }, [day(2)]: { "claude-sonnet-5-6": 700 }, [day(9)]: { "claude-opus-5-6": 500 }, [day(120)]: { "claude-opus-5-5": 60, "claude-fable-5-2": 25, "claude-fable-5-1": 15 } },
+  };
+  const { daily } = statsView({ ...DEFAULTS, lang: "en" }, h, now);
+  assert.equal(daily.days.length, 121);
+  for (const d of daily.days) assert.equal(d.split.reduce((n, x) => n + x.tokens, 0), d.tokens, d.date);
+  for (const r of daily.ranges) assert.equal(r.split.reduce((n, x) => n + x.tokens, 0), daily.days.slice(-r.count).reduce((n, d) => n + d.tokens, 0), r.id);
+  assert.equal(daily.models.length, 5);
+  assert.equal(daily.models.at(-1), "Other");
+  const week = daily.ranges[0]!;
+  assert.deepEqual([week.total, week.averageTokens, week.change, week.active, week.label], ["1K", 500, "+100%", "2/7", "7 days"]);
+  assert.deepEqual(daily.ranges.slice(2).map((r) => r.change), ["", ""]);
+  assert.deepEqual([daily.days.at(-1)!.time, daily.days.at(-1)!.lines], ["1h 35m", "+12 −3"]);
+  for (const max of [1, 9, 37, 999, 1.76e9]) { const t = ticks(max); assert.ok(t.at(-1)! >= max && t.length >= 3 && t.length <= 5, `${max}: ${t}`); }
+});
+
+test("API cost: cache, long Haiku prompts, fast mode and unknown models", () => {
+  const M = 1_000_000;
+  const cost = (model: string, u: object, out = 0) => { const c = costOf(model, u); return Number((c.input + out * c.perOutput).toFixed(6)); };
+  assert.equal(cost("claude-opus-5-6", { input_tokens: M, cache_read_input_tokens: M }, M), 24.2);
+  assert.equal(cost("claude-opus-5-6", { cache_creation_input_tokens: 2 * M, cache_creation: { ephemeral_1h_input_tokens: M, ephemeral_5m_input_tokens: M } }), 13);
+  assert.equal(cost("claude-opus-5-6", { cache_creation_input_tokens: M }), 5);
+  assert.equal(cost("claude-haiku-5-5", { input_tokens: 100_000 }), 0.01);
+  assert.equal(cost("claude-haiku-5-5", { input_tokens: 10_000, cache_read_input_tokens: 100_000 }), 0.01);
+  assert.equal(cost("claude-haiku-4-5-20251001", { input_tokens: M }), 1);
+  assert.equal(cost("claude-mythos-5-2", { input_tokens: M }), 8);
+  assert.equal(cost("claude-opus-5-5", { input_tokens: M, speed: "fast" }, M), 48);
+  assert.equal(cost("claude-opus-5-9", { input_tokens: M }), 4);
+  assert.equal(cost("<synthetic>", { input_tokens: M }, M), 0);
+  assert.equal(cost("claude-opus-5-6", { server_tool_use: { web_search_requests: 3 } }), 0.03);
+});
+
+test("picture tooltip: tokens and cost on the second line", () => {
+  const text = (c: Partial<Config>) => { const cfg = { ...DEFAULTS, ...c }; return toActivity(cfg, decide(cfg, snap([session()]), usage, now, now)!, usage, now).assets!.large_text!.replaceAll("\u00a0", " "); };
+  assert.match(text({}), /\n443M tokens · ≈\$412 API\nlast 24 hours$/);
+  assert.match(text({ showCost: false }), /\n443M tokens\nlast 24 hours$/);
+  assert.doesNotMatch(text({ showCost: false, showTokens: false }), /\n/);
+});
+
+test("the last 24 hours do not reset at midnight and drop what is older", async () => {
+  const root = tmp();
+  const late = new Date(2026, 5, 10, 0, 30).getTime();
+  const hour = 3_600_000;
+  const edit = (at: number, id: string) => `${JSON.stringify({ type: "user", timestamp: new Date(at).toISOString(), message: { content: [{ type: "tool_result", tool_use_id: id }] }, toolUseResult: { structuredPatch: [{ lines: ["+a", "+b", "-c", " d"] }] } })}\n`;
+  const say = (at: number, id: string, tokens: number) => asst([], at, {}, { input_tokens: tokens, output_tokens: 0 }).replace("msg_1", id);
+  writeFileSync(join(root, "a.jsonl"), say(late - 25 * hour, "old", 1000) + edit(late - 25 * hour, "t0") + say(late - 23 * hour, "m1", 10) + edit(late - 2 * hour, "t1") + say(late - 60_000, "m2", 5));
+  const s = new UsageScanner(root, null);
+  await s.scan(late);
+  const u = s.summary(late)!;
+  assert.deepEqual([u.today, u.last24.tokens, u.last24.added, u.last24.removed, u.last24.minutes], [5, 15, 2, 1, 2]);
+  assert.equal(s.summary(late + 2 * hour)!.last24.tokens, 5);
+});
+
+test("settings of one state: text, lines, animation, off and reset", () => {
+  let c: Config = { ...DEFAULTS };
+  const set = (cmd: string) => {
+    const patch = patchFor(cmd, c, now);
+    assert.ok(patch, cmd);
+    c = mergeConfig(JSON.parse(JSON.stringify({ ...c, ...patch })));
+  };
+  const card = (o: Partial<LiveSession> = {}, p: "record" | "streak" | null = null) => decide(c, snap([session(o)]), usage, now, now, p);
+  const view = (id: string) => panelFor(c, { now, connected: true, user: null, card: card(), usage, autostart: true, model: "claude-opus-5-6" }).preview.states.find((x) => x.id === id)!;
+  // the preview is the real card
+  const real = card()!;
+  assert.deepEqual([view("coding").details, view("coding").lines.filter((l) => !/^▰/.test(l)), view("coding").art], [real.details, real.lines, "day/coding-opus.gif"]);
+  // every button of every state has an effect, twice brings it back
+  for (const s of panelFor(c, { now, connected: true, user: null, card: null, usage, autostart: true }).preview.states) {
+    assert.ok(s.details && s.lines[0], s.id);
+    for (const t of [...s.parts, s.shown]) {
+      const before = view(s.id);
+      set(t.id);
+      const flipped = [...view(s.id).parts, view(s.id).shown].find((x) => x.id === t.id)!;
+      assert.equal(flipped.checked, !t.checked, t.id);
+      assert.equal(view(s.id).custom, true, t.id);
+      if (t !== s.shown && t.id.split(":")[2] !== "showProject") assert.notDeepEqual([view(s.id).lines, view(s.id).hover], [before.lines, before.hover], t.id);
+      set(t.id);
+      assert.deepEqual(c.states, {}, t.id);
+    }
+  }
+  set("text:coding={model} ile kod, {n}");
+  set("state:coding:ownLine=Bugün {tokens}");
+  for (const x of ["showModel", "showTokens", "showCost", "showTime", "showLines", "showStreak"]) set(`state:coding:${x}`);
+  assert.deepEqual([card()!.details, card()!.lines], ["Opus 5.6 ile kod, 1", ["Bugün 443M"]]);
+  assert.equal(card({ scene: "web" })!.lines[0], "Opus 5.6");
+  // a later change of the general settings reaches every state that has no opinion
+  set("showModel");
+  assert.notEqual(card({ scene: "web" })!.lines[0], "Opus 5.6");
+  set("showModel");
+  set("state:coding:art:web");
+  set("state:coding:costume:haiku");
+  set("state:coding:background:night");
+  assert.equal(view("coding").art, "night/web-haiku.gif");
+  assert.match(toActivity(c, card()!, usage, now).assets!.large_image!, /\/night\/web-haiku\.gif/);
+  set("state:coding:costume:general");
+  assert.equal(view("coding").art, "night/web-opus.gif");
+  set("state:coding:art:coding");
+  assert.equal(c.states.coding!.art, undefined);
+  set("state:coding:art:team");
+  assert.equal(card()!.art, "team-3");
+  set("state:coding:shown");
+  assert.equal(card(), null);
+  assert.ok(view("coding").details);
+  assert.ok(card({ scene: "web" }));
+  set("state:record:shown");
+  assert.equal(card({ scene: "web" }, "record")!.state, "web");
+  assert.equal(card({ scene: "web" }, "streak")!.state, "streak");
+  set("celebrate");
+  set("state:record:shown");
+  assert.deepEqual([view("record").shown.checked, view("streak").shown.checked], [true, false]);
+  set("state:coding:reset");
+  assert.deepEqual([c.states.coding, c.texts, view("coding").custom], [undefined, {}, false]);
+  for (const bad of ["state:x:reset", "state:coding:clientId", "state:coding:art:x", "state:coding:costume:x", "state:multi:showProject", "state:coding:background:x"]) assert.equal(patchFor(bad, c, now), null, bad);
+  assert.deepEqual(mergeConfig({ states: { coding: { parts: { showModel: 1, x: true }, art: "../x", off: "yes", ownLine: 5 }, constructor: { off: true }, web: null } }).states, {});
+});
+
+test("layout: order and place are kept, broken data falls back", () => {
+  const c = TR_CFG;
+  const view = (cfg: Config) => panelFor(cfg, { now, connected: true, user: null, card: null, usage, autostart: false }).layout;
+  const base = view(c);
+  assert.deepEqual([base.custom, base.pages.map((p) => p.id), base.blocks.filter((b) => b.place === "side").map((b) => b.id)], [false, ["card", "animations", "stats", "settings"], ["status", "calendar", "numbers", "rank"]]);
+  assert.ok([...base.pages, ...base.blocks].every((x) => x.label));
+  const send = (x: unknown): Config => mergeConfig(JSON.parse(JSON.stringify({ ...c, ...patchFor(`layout:${JSON.stringify(x)}`, c, now) })));
+  assert.deepEqual(send({ pages: base.pages, blocks: base.blocks }).layout, {}, "varsayılan ayrıca yazılmaz");
+  const own = view(send({ pages: [{ id: "stats", shown: true }, { id: "settings", shown: false }, { id: "x" }, { id: "stats" }], blocks: [{ id: "hours", place: "side", half: true }, { id: "daily", place: "side", half: true }, { id: "doctor", place: "hidden" }, { id: "rank", place: "hidden" }, 7, null] }));
+  assert.deepEqual([own.custom, own.pages.map((p) => [p.id, p.shown])], [true, [["stats", true], ["settings", true], ["card", true], ["animations", true]]]);
+  const at = (id: string) => { const b = own.blocks.find((x) => x.id === id)!; return [b.place, b.half]; };
+  assert.deepEqual([at("hours"), at("daily"), at("doctor"), at("rank"), at("week")], [["side", true], ["stats", false], ["settings", false], ["hidden", false], ["stats", false]]);
+  assert.equal(own.blocks.length, base.blocks.length);
+  for (const bad of ["layout:", "layout:{", "layout:null", "layout:[]", 'layout:{"pages":3}']) assert.ok(!patchFor(bad, c, now) || !view({ ...c, ...patchFor(bad, c, now) }).custom, bad);
+  assert.deepEqual(patchFor("layout-reset", c, now), { layout: {} });
+});
