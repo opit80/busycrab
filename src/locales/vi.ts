@@ -30,7 +30,6 @@ export default {
   streak: "Chuỗi {n} ngày",
   days: "ngày",
   steps: "{done}/{total} bước",
-  task: "Việc này: {t}",
   tokens: "token",
   today: "hôm nay",
   trenchcoat: "Thật ra là {n} Clawd trong một chiếc áo khoác",

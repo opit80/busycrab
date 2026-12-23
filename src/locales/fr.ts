@@ -30,7 +30,6 @@ export default {
   streak: { one: "{n} jour d'affilée", other: "{n} jours d'affilée" },
   days: { one: "jour", other: "jours" },
   steps: "{done}/{total} étapes",
-  task: "Cette tâche : {t}",
   tokens: "tokens",
   today: "aujourd'hui",
   trenchcoat: "En fait, {n} Clawds dans un seul trench",

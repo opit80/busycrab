@@ -30,7 +30,6 @@ export default {
   streak: { one: "Racha de {n} día", other: "Racha de {n} días" },
   days: { one: "día", other: "días" },
   steps: "{done}/{total} pasos",
-  task: "Esta tarea: {t}",
   tokens: "tokens",
   today: "hoy",
   trenchcoat: "En realidad son {n} Clawds en una gabardina",

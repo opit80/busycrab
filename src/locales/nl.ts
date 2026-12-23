@@ -30,7 +30,6 @@ export default {
   streak: { one: "{n} dag op rij", other: "{n} dagen op rij" },
   days: { one: "dag", other: "dagen" },
   steps: "{done}/{total} stappen",
-  task: "Deze taak: {t}",
   tokens: "tokens",
   today: "vandaag",
   trenchcoat: "Eigenlijk {n} Clawds in één regenjas",

@@ -1,5 +1,5 @@
 // Live Claude Code sessions: ~/.claude/sessions/<pid>.json (the desktop app, the CLI and the IDEs all write there).
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { homedir, uptime } from "node:os";
 import { basename, join } from "node:path";
 import type { Scene } from "../render/scenes.ts";
@@ -48,11 +48,36 @@ export function alive(pid: number): boolean {
   }
 }
 
+/** An agent that got a whole conversation answers for the first time after some 260 KB. */
+const HEAD_BYTES = 1024 * 1024;
+
+/** The model of the first answer in a transcript; null when there is none yet. */
+function answeredBy(path: string): string | null {
+  const fd = openSync(path, "r");
+  try {
+    const buf = Buffer.allocUnsafe(Math.min(HEAD_BYTES, statSync(path).size));
+    for (const line of buf.toString("utf8", 0, readSync(fd, buf, 0, buf.length, 0)).split("\n")) {
+      if (!line.includes('"assistant"')) continue;
+      try {
+        const o = JSON.parse(line);
+        if (o.type === "assistant" && String(o.message?.model).startsWith("claude-")) return o.message.model;
+      } catch {
+        /* cut off at the end */
+      }
+    }
+    return null;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 interface Tracked {
   transcript: Transcript | null;
   locatedAt: number;
   wasActive: boolean | null;
-  finished: Set<string>;
+  finished: Map<string, number>;
+  /** Exact models of the agents, by file. */
+  models: Map<string, string>;
   listed: boolean;
   remote?: boolean;
 }
@@ -133,12 +158,22 @@ export class SessionReader {
     }
     const out: Array<string | null> = [];
     for (const n of names) {
-      if (!n.endsWith(".meta.json") || t.finished.has(n)) continue;
+      if (!n.endsWith(".meta.json")) continue;
       try {
+        // a finished agent works again after a new message, and its file then says so
+        const written = statSync(join(dir, n)).mtimeMs;
+        if (t.finished.get(n) === written) continue;
         const meta = JSON.parse(readFileSync(join(dir, n), "utf8"));
-        const mtime = statSync(join(dir, n.replace(/\.meta\.json$/, ".jsonl"))).mtimeMs;
-        if (meta.finished) t.finished.add(n);
-        else if (mtime >= startedAt && now - mtime < AGENT_STALE_MS) out.push(typeof meta.model === "string" ? meta.model : null);
+        const log = join(dir, n.replace(/\.meta\.json$/, ".jsonl"));
+        const { mtimeMs: mtime, size } = statSync(log);
+        if (meta.finished) t.finished.set(n, written);
+        else if (mtime >= startedAt && now - mtime < AGENT_STALE_MS) {
+          // the record only has a short name such as "opus", or "inherit"
+          const short = typeof meta.model === "string" && meta.model !== "inherit" ? meta.model : t.transcript.model;
+          const exact = t.models.get(n) ?? answeredBy(log) ?? (size > HEAD_BYTES ? short : null);
+          if (exact) t.models.set(n, exact);
+          out.push(exact ?? short);
+        }
       } catch {
         /* half-written file: read on the next round */
       }
@@ -186,7 +221,7 @@ export class SessionReader {
       firstStart = firstStart === null ? s.startedAt : Math.min(firstStart, s.startedAt);
 
       let t = this.#tracked.get(s.sessionId);
-      if (!t) this.#tracked.set(s.sessionId, (t = { transcript: null, locatedAt: 0, wasActive: null, finished: new Set(), listed: true }));
+      if (!t) this.#tracked.set(s.sessionId, (t = { transcript: null, locatedAt: 0, wasActive: null, finished: new Map(), models: new Map(), listed: true }));
       t.listed = true;
       this.#pollTranscript(t, s.sessionId, now);
       const agents = this.#agents(t, s.startedAt, now);
@@ -202,7 +237,7 @@ export class SessionReader {
       live.add(s.id);
       this.#ended.delete(s.id);
       let t = this.#tracked.get(s.id);
-      if (!t) this.#tracked.set(s.id, (t = { transcript: null, locatedAt: 0, wasActive: null, finished: new Set(), listed: true }));
+      if (!t) this.#tracked.set(s.id, (t = { transcript: null, locatedAt: 0, wasActive: null, finished: new Map(), models: new Map(), listed: true }));
       t.listed = t.remote = true;
       this.#pollTranscript(t, s.id, now);
       const x = t.transcript;
@@ -217,7 +252,7 @@ export class SessionReader {
     for (const [id, path] of this.#findUnlisted(live, now)) {
       if (live.has(id)) continue;
       let t = this.#tracked.get(id);
-      if (!t) this.#tracked.set(id, (t = { transcript: new Transcript(path), locatedAt: now, wasActive: null, finished: new Set(), listed: false }));
+      if (!t) this.#tracked.set(id, (t = { transcript: new Transcript(path), locatedAt: now, wasActive: null, finished: new Map(), models: new Map(), listed: false }));
       t.listed = false;
       try {
         t.transcript?.poll();

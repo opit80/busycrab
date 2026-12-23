@@ -30,7 +30,6 @@ export default {
   streak: "{n}일 연속",
   days: "일",
   steps: "{done}/{total} 단계",
-  task: "이 작업: {t}",
   tokens: "토큰",
   today: "오늘",
   trenchcoat: "사실은 코트 한 벌 속 Clawd {n}마리",

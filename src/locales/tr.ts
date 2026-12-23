@@ -30,7 +30,6 @@ export default {
   streak: "{n} günlük seri",
   days: "gün",
   steps: "{done}/{total} adım",
-  task: "Bu iş: {t}",
   tokens: "token",
   today: "bugün",
   trenchcoat: "Aslında tek pardösünün içinde {n} Clawd",

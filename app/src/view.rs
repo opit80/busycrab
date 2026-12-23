@@ -327,6 +327,7 @@ impl Busycrab {
             editor.draft.settle();
         }
         self.refresh(window, cx);
+        self.states.rest();
         cx.notify();
     }
 

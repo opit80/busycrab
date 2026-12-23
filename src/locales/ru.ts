@@ -30,7 +30,6 @@ export default {
   streak: { one: "{n} день подряд", few: "{n} дня подряд", many: "{n} дней подряд", other: "{n} дня подряд" },
   days: { one: "день", few: "дня", many: "дней", other: "дня" },
   steps: "Шаги: {done}/{total}",
-  task: "Эта задача: {t}",
   tokens: "токенов",
   today: "сегодня",
   trenchcoat: "На самом деле Clawd'ов в одном плаще: {n}",

@@ -399,6 +399,19 @@ fn a_line_that_has_opened_lights_up_only_once(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_switch_without_effect_does_not_turn_the_page_later(cx: &mut TestAppContext) {
+    let mut app = open_general(Page::Card, None, cx);
+    app.answer(general(&["one", "two", "three"]));
+    app.click_on("part-showTokens");
+    app.answer(Event::Idle);
+    app.wait(LATE);
+    let line = app.see(|v| v.states.line);
+    app.answer(general(&["one", "two", "three", "live"]));
+    app.rest();
+    assert_eq!(app.see(|v| (v.states.line, v.states.opened)), (line, 0), "the live card has changed by itself");
+}
+
+#[gpui::test]
 fn both_choices_share_one_place(cx: &mut TestAppContext) {
     let mut app = open_general(Page::Card, Some("coding"), cx);
     let places = |app: &mut App| {

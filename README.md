@@ -18,7 +18,7 @@ Busycrab puts an animated card on your Discord profile while you use the Claude 
 </p>
 
 - **19 states, each with its own scene:** thinking, writing code, running tests, waiting for your answer, several agents at once, and more. Clawd dresses to match the model, and the scenery follows the time of day and the season.
-- **Several sessions at once:** the picture shows every task, with all their agents circling in the sky behind them. The title is about the session with the most agents; the others share a line and are listed in the tooltip.
+- **Several sessions at once:** the picture shows every task, with all their agents circling in the sky behind them. The title counts them (“2× Opus 5.6 → 8 subagents”), and the tooltip counts sessions and agents together by model (“6× Opus 5.6 · 4× Fable 5.2”), with the tokens and the cost of the last 24 hours.
 - **What you did:** model, steps, tokens, working time, changed lines, streak, and what the same tokens would cost on the Claude API.
 - **Your card, your words:** change what each state says, shows and looks like, or switch the card off for that state.
 - **16 languages**, set separately for the card and for the app.

@@ -130,6 +130,11 @@ impl States {
         self.held.clear();
     }
 
+    /// What changes from here on, the card did by itself.
+    pub fn rest(&mut self) {
+        self.changed = false;
+    }
+
     /// Is the user busy with the state on show? Then the card does not take it away.
     fn busy(&self) -> bool {
         self.picked || self.over

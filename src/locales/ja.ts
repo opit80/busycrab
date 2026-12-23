@@ -30,7 +30,6 @@ export default {
   streak: "{n}日連続",
   days: "日",
   steps: "{done}/{total} ステップ",
-  task: "このタスク: {t}",
   tokens: "トークン",
   today: "今日",
   trenchcoat: "実は1着のコートに{n}匹のClawd",

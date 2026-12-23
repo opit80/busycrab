@@ -5,7 +5,7 @@ import { spawn } from "node:child_process";
 import { writeStats, writeStatsJson } from "./stats.ts";
 import { Celebrations } from "./celebrate.ts";
 import { DesktopApp } from "./claude/app.ts";
-import { alive, claudeHome, SessionReader } from "./claude/sessions.ts";
+import { alive, claudeHome, type LiveSession, SessionReader } from "./claude/sessions.ts";
 import { UsageScanner } from "./claude/usage.ts";
 import { type Config, configPath, loadConfig, rpcHome, saveConfig } from "./config.ts";
 import { acquire, contact } from "./control.ts";
@@ -75,13 +75,13 @@ export class Observer {
   readonly usage = new UsageScanner(join(claudeHome(), "projects"), join(rpcHome(), "usage-cache.json"));
   readonly parties = new Celebrations(join(rpcHome(), "celebrated.json"));
 
-  observe(cfg: Config, now = Date.now()): { card: Card | null; open: boolean; model: string | null } {
+  observe(cfg: Config, now = Date.now()): { card: Card | null; open: boolean; model: string | null; sessions: LiveSession[] } {
     const start = this.app.startedAt(now);
     const snap = this.sessions.read(now, start);
     const usage = this.usage.summary(now);
     const open = start !== null || snap.firstStart !== null;
     const party = open && cfg.celebrate && !isHidden(cfg, now) ? this.parties.current(usage, now, cfg.celebrateSec * 1000) : null;
-    return { card: decide(cfg, snap, usage, start, now, party), open, model: snap.sessions.find((s) => s.active)?.model ?? snap.lastModel };
+    return { card: decide(cfg, snap, usage, start, now, party), open, model: snap.sessions.find((s) => s.active)?.model ?? snap.lastModel, sessions: snap.sessions };
   }
 
   activity(cfg: Config, card: Card, now = Date.now()): DiscordActivity {
@@ -170,7 +170,7 @@ export async function runDaemon(): Promise<void> {
           discord.start();
         }
       }
-      let { card, open, model } = obs.observe(cfg, now);
+      let { card, open, model, sessions } = obs.observe(cfg, now);
       if (WATCHER && !alive(WATCHER)) return void stop(0);
       const hidden = isHidden(cfg, now);
       let act: DiscordActivity | null = null;
@@ -191,7 +191,7 @@ export async function runDaemon(): Promise<void> {
       discord.set(hidden ? null : act);
       if ((card?.state ?? "none") !== shown) log(`→ ${(shown = card?.state ?? "none")}`);
       const connected = discord.status().connected;
-      const panel = panelFor(cfg, { now, connected, user: discord.status().user?.username ?? null, card, usage: obs.usage.summary(now), autostart: autostartEnabled(), open, activity: act, model });
+      const panel = panelFor(cfg, { now, connected, user: discord.status().user?.username ?? null, card, usage: obs.usage.summary(now), autostart: autostartEnabled(), open, activity: act, model, sessions });
       const s = JSON.stringify({ discord: connected, error: discord.status().lastError, activity: hidden ? null : act, panel }, null, 2);
       if (s !== state) writeFileSync(statePath(), (state = s));
     } catch (e) {

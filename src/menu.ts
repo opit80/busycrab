@@ -3,7 +3,8 @@ import { writeFileSync, existsSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type ArtId, artPath, COSTUMES, hasCostume, type Scene, THEMES } from "./render/scenes.ts";
-import { artOf, type Card, isBar, isOn, modelName, partsFor, plain, sample, themeAt } from "./card.ts";
+import { artOf, type Card, isBar, isOn, modelName, partsFor, plain, sample, themeAt, toActivity } from "./card.ts";
+import type { LiveSession } from "./claude/sessions.ts";
 import type { Usage } from "./claude/usage.ts";
 import type { DiscordActivity } from "./discord/activity.ts";
 import { type Config, DEFAULTS, MAX_TEXT } from "./config.ts";
@@ -116,7 +117,7 @@ export interface Field {
 
 export const isHidden = (cfg: Config, now: number): boolean => cfg.hidden || now < cfg.hiddenUntil;
 
-export function panelFor(cfg: Config, s: { now: number; connected: boolean; user: string | null; card: Card | null; usage: Usage | null; autostart: boolean; open?: boolean; activity?: DiscordActivity | null; /** The model in use, for the previews. */ model?: string | null }): Panel {
+export function panelFor(cfg: Config, s: { now: number; connected: boolean; user: string | null; card: Card | null; usage: Usage | null; autostart: boolean; open?: boolean; activity?: DiscordActivity | null; /** The model in use, for the previews. */ model?: string | null; /** Likewise the sessions. */ sessions?: LiveSession[] }): Panel {
   const L = tongue(cfg.lang);
   const p = L.t.panel;
   const hidden = isHidden(cfg, s.now);
@@ -142,7 +143,9 @@ export function panelFor(cfg: Config, s: { now: number; connected: boolean; user
   const on = (id: string, label: string, checked: boolean, note?: string): Toggle => ({ id, label, checked, note });
   const looks = L.t.looks;
   const u = s.usage;
-  const nameOf = (id: StateId): string => (id === "team" || id === "multi" ? L.plural(L.t[id], 3) : id === "streak" ? `${L.plural(L.t.streak, 50)}!` : L.t.scene[id]);
+  const act = s.sessions?.filter((x) => x.active) ?? [];
+  const many = { team: act.reduce((n, x) => n + x.agents.length, 0) || 3, multi: act.length > 1 ? act.length : 3 };
+  const nameOf = (id: StateId): string => (id === "team" || id === "multi" ? L.plural(L.t[id], many[id]) : id === "streak" ? `${L.plural(L.t.streak, 50)}!` : L.t.scene[id]);
   const sceneArt = (id: StateId): string => {
     const art: ArtId = id === "team" ? "team-3" : id === "multi" ? "multi-3" : id;
     return artPath(art, cfg.themes ? themeAt(s.now) : "day", cfg.costumes && hasCostume(art) ? (s.card?.costume ?? "opus") : null);
@@ -235,11 +238,11 @@ export function panelFor(cfg: Config, s: { now: number; connected: boolean; user
 }
 
 /** What each part puts on the card in this state, and where that stands among the lines of the card. */
-function notesOf(cfg: Config, id: StateId, usage: Usage | null, model: string | null, now: number, lines: string[]): Record<string, { note: string; at: number }> {
+function notesOf(cfg: Config, id: StateId, usage: Usage | null, model: string | null, now: number, lines: string[], live: LiveSession[]): Record<string, { note: string; at: number }> {
   const look = cfg.states[id];
   const linesWith = (...on: Part[]): string[] => {
     const parts = Object.fromEntries(partsOf(id).map((x) => [x, on.includes(x)]));
-    return sample({ ...cfg, states: { [id]: { ...look, parts } } }, id, usage, model, now).card.lines;
+    return sample({ ...cfg, states: { [id]: { ...look, parts } } }, id, usage, model, now, live).card.lines;
   };
   const bare = linesWith();
   const words = (line: string): string[] => line.replace(/^\p{Extended_Pictographic}\ufe0f? /u, "").split(" · ");
@@ -257,17 +260,19 @@ function notesOf(cfg: Config, id: StateId, usage: Usage | null, model: string | 
 
 const CELEBRATIONS = ["record", "streak"] as const;
 
-function previewFor(cfg: Config, s: { now: number; card: Card | null; usage: Usage | null; model?: string | null }, nameOf: (id: StateId) => string, sceneArt: (id: StateId) => string): Preview {
+function previewFor(cfg: Config, s: { now: number; card: Card | null; usage: Usage | null; model?: string | null; activity?: DiscordActivity | null; sessions?: LiveSession[] }, nameOf: (id: StateId) => string, sceneArt: (id: StateId) => string): Preview {
   const L = tongue(cfg.lang);
   const { panel: p, states: words, app } = L.t;
   const partName = Object.fromEntries(STATES.flatMap(partsOf).map((x) => [x, x === "showStreak" ? p.statStreak : x === "ownLine" ? p.ownLine : p[x]])) as Record<Part, string>;
-  const stateOf = (cfg: Config, id: StateId): PreviewState => {
+  const live = s.sessions ?? [];
+  const stateOf = (cfg: Config, id: StateId, real: Card | null = null): PreviewState => {
     const look = cfg.states[id] ?? {};
-    const { card, activity } = sample(cfg, id, s.usage, s.model ?? null, s.now);
+    // the state of right now is the card itself
+    const { card, activity } = real ? { card: real, activity: s.activity ?? toActivity(cfg, real, s.usage, s.now) } : sample(cfg, id, s.usage, s.model ?? null, s.now, live);
     const on = partsFor(cfg, id);
     // on Discord the steps come back after every other line; here each line is one page
     const lines = [...new Set(card.lines)];
-    const notes = notesOf(cfg, id, s.usage, s.model ?? null, s.now, lines);
+    const notes = notesOf(cfg, id, s.usage, s.model ?? null, s.now, lines, live);
     const written = !!(look.ownLine ?? cfg.ownLine).trim();
     return {
       id,
@@ -301,7 +306,7 @@ function previewFor(cfg: Config, s: { now: number; card: Card | null; usage: Usa
       ownLine: { ...general.ownLine, id: "ownLine", value: cfg.ownLine, hint: "{tokens} · {rank} · {streak}" },
       parts: general.parts.map((x) => ({ ...x, id: x.id.split(":")[2]! })).filter((x) => x.id !== "ownLine"),
     },
-    states: STATES.map((id) => stateOf(cfg, id)),
+    states: STATES.map((id) => stateOf(cfg, id, s.card?.state === id ? s.card : null)),
     pictures: STATES.map((id) => ({ id, label: nameOf(id), art: sceneArt(id) })),
     costumes: [{ id: "general", label: p.groupGeneral }, ...COSTUMES.map((c) => ({ id: c, label: modelName(c) })), { id: "none", label: words.none }],
     backgrounds: [{ id: "general", label: p.groupGeneral }, ...THEMES.map((t) => ({ id: t, label: words[t] }))],
@@ -310,10 +315,10 @@ function previewFor(cfg: Config, s: { now: number; card: Card | null; usage: Usa
 }
 
 let made = { key: "", preview: null as Preview | null };
-/** The panel is written every second or two, but the previews rarely change. */
+/** The panel is written every second or two, but the previews change less often. */
 function previewOnce(...args: Parameters<typeof previewFor>): Preview {
   const [cfg, s] = args;
-  const key = JSON.stringify([cfg, s.usage, s.model, s.card?.costume, themeAt(s.now), Math.floor(s.now / 45_000)]);
+  const key = JSON.stringify([cfg, s.usage, s.model, s.card, s.activity?.assets, s.sessions, themeAt(s.now), Math.floor(s.now / 45_000)]);
   if (made.key !== key) made = { key, preview: previewFor(...args) };
   return made.preview!;
 }
@@ -375,7 +380,8 @@ function statePatch(cmd: string, cfg: Config): Partial<Config> | null {
 function builtIn(cfg: Config, id: StateId): string {
   const { t } = tongue(cfg.cardLang);
   const other = (x: string | { other: string }): string => (typeof x === "string" ? x : x.other);
-  return id === "team" || id === "multi" ? other(t[id]) : id === "streak" ? `${other(t.streak)}!` : (cfg.tone === "chaotic" && t.chaos[id]) || t.scene[id];
+  if (id === "team") return `{model} → ${other(t.agents)}`;
+  return id === "multi" ? other(t.multi) : id === "streak" ? `${other(t.streak)}!` : (cfg.tone === "chaotic" && t.chaos[id]) || t.scene[id];
 }
 
 /** The settings a command changes; null for an unknown command. */

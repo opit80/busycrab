@@ -40,7 +40,6 @@ export interface Locale {
   looks: Record<"costumes" | "themes" | "celebrate" | "showRank", string>;
   steps: string;
   /** How long the only task has taken; {t} is "12 min". */
-  task: string;
   tokens: string;
   today: string;
   last24: string;

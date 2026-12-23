@@ -30,7 +30,6 @@ export default {
   streak: "{n} hari beruntun",
   days: "hari",
   steps: "{done}/{total} langkah",
-  task: "Tugas ini: {t}",
   tokens: "token",
   today: "hari ini",
   trenchcoat: "Sebenarnya {n} Clawd dalam satu mantel",

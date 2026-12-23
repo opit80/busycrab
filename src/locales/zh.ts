@@ -30,7 +30,6 @@ export default {
   streak: "连续 {n} 天",
   days: "天",
   steps: "{done}/{total} 步",
-  task: "此任务：{t}",
   tokens: "tokens",
   today: "今天",
   trenchcoat: "其实是一件风衣里的 {n} 只 Clawd",

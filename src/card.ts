@@ -16,19 +16,13 @@ export interface Card {
   art: ArtId;
   details: string;
   lines: string[];
-  /** Tooltip of the picture, the most important row first. */
-  hover: Row[];
+  /** Who works, for the tooltip of the picture. */
+  hover: string;
   start: number | null;
   costume: Costume | null;
   /** Fixed background for this state; null follows the clock. */
   theme?: Theme | null;
   progress?: Progress | null;
-}
-
-interface Row {
-  text: string;
-  /** Number of sessions it stands for. */
-  n: number;
 }
 
 const EMOJI: Record<Scene, string> = { idle: "💤", thinking: "💭", writing: "✍️", coding: "⌨️", terminal: "🖥️", testing: "🧪", building: "🏗️", installing: "📦", record: "🏆", streak: "🔥", reading: "🔍", web: "🌐", shipping: "🚀", tools: "🧰", waiting: "✋", done: "✨", error: "🌧️" };
@@ -97,6 +91,14 @@ export function partsFor(cfg: Config, id: StateId): Record<Part, boolean> {
   return Object.fromEntries(PARTS.map((p) => [p, allowed.includes(p) && (own?.parts?.[p] ?? general(p))])) as Record<Part, boolean>;
 }
 
+/** "4× Opus 5.6 · 4× Fable 5.2"; empty when no model is known. */
+function counted(models: Array<string | null>): string {
+  if (!models.some((m) => m)) return "";
+  const c = new Map<string, number>();
+  for (const m of models) c.set(modelName(m), (c.get(modelName(m)) ?? 0) + 1);
+  return [...c].sort((a, b) => b[1] - a[1]).map(([m, k]) => `${k}× ${m}`).join(" · ");
+}
+
 /** Is the card shown in this state? */
 export const isOn = (cfg: Config, id: StateId): boolean => !cfg.states[id]?.off && (id !== "idle" || cfg.showIdle) && (cfg.celebrate || (id !== "record" && id !== "streak"));
 
@@ -141,10 +143,10 @@ interface Raw {
   state: StateId;
   /** Number of agents, tasks or days. */
   n?: number;
-  title: string;
-  /** First line, given the parts that are on. */
+  title: string | ((on: Record<Part, boolean>) => string);
+  /** First line, given the parts that are on; empty when there is nothing to say. */
   first: (on: Record<Part, boolean>) => string;
-  hover: (name: string, named: boolean) => string | Row[];
+  hover: (name: string, named: boolean) => string;
   model: string | null;
   start: number;
   progress?: Progress | null;
@@ -152,16 +154,6 @@ interface Raw {
   others?: string[];
   /** All sessions and all their agents, when agents work while there are several sessions. */
   crew?: { tasks: number; helpers: number } | undefined;
-}
-
-/** One row for each session, the one with the most agents first: "Opus 5.6 → 32 subagents", "2× Sonnet 5.6 · Writing code". */
-function rowsOf(L: Tongue, sessions: LiveSession[], named: boolean): Row[] {
-  const rows = new Map<string, number>();
-  for (const s of sessions.toSorted((a, b) => b.agents.length - a.agents.length)) {
-    const text = `${named ? modelName(s.model) : "Claude"} ${s.agents.length ? `→ ${L.plural(L.t.agents, s.agents.length)}` : `· ${L.t.scene[s.scene]}`}`;
-    rows.set(text, (rows.get(text) ?? 0) + 1);
-  }
-  return [...rows].map(([text, n]) => ({ text: n > 1 ? `${n}× ${text}` : text, n }));
 }
 
 function finish(cfg: Config, raw: Raw, usage: Usage | null, lastModel: string | null): Card {
@@ -173,7 +165,7 @@ function finish(cfg: Config, raw: Raw, usage: Usage | null, lastModel: string | 
   const lines = extras(cfg, on, look.ownLine ?? cfg.ownLine, usage, values);
   const first = raw.first(on);
   // without the model the first line may only repeat the card's title
-  if (first && !(first === "Claude" && lines.length)) lines.unshift(first);
+  if (first && !(first === "Claude" && (lines.length || raw.others?.length))) lines.unshift(first);
   const steps = on.showProgress && raw.progress ? `${bar(raw.progress)} ${fill(t.steps, { done: raw.progress.done, total: raw.progress.total })}` : null;
   const hover = raw.hover(on.showModel ? modelName(model) : "Claude", on.showModel);
   const kind = look.art ?? state;
@@ -181,9 +173,9 @@ function finish(cfg: Config, raw: Raw, usage: Usage | null, lastModel: string | 
   return {
     state,
     art: kind === "team" ? (kind === state && raw.crew ? crewArt(raw.crew.tasks, raw.crew.helpers) : teamArt(count)) : kind === "multi" ? multiArt(count) : kind,
-    details: (cfg.texts[state] ? fill(cfg.texts[state], { ...values, n: raw.n ?? 1 }) : raw.title).slice(0, 128),
+    details: (cfg.texts[state] ? fill(cfg.texts[state], { ...values, n: raw.n ?? 1 }) : typeof raw.title === "string" ? raw.title : raw.title(on)).slice(0, 128),
     lines: interleave(steps, raw.others ?? [], lines),
-    hover: typeof hover === "string" ? [{ text: hover, n: 1 }] : hover,
+    hover,
     start: raw.start,
     costume: look.costume === "none" ? null : (look.costume ?? costumeFor(cfg, model)),
     theme: look.theme ?? null,
@@ -224,40 +216,41 @@ function observe(cfg: Config, snap: Snapshot, usage: Usage | null, appStart: num
   }
 
   const since = cfg.elapsedFrom === "app" ? start : Math.min(...act.map((s) => s.since));
-  // the timer of the card usually counts from when Claude was opened, so the tooltip says how long the task takes
-  const minutes = act.length === 1 && cfg.elapsedFrom === "app" ? Math.floor((now - act[0]!.since) / 60_000) : 0;
-  const rows = (first: string, named: boolean): Row[] => {
-    if (act.length > 1) return rowsOf(L, act, named);
-    return [{ text: first, n: 1 }, ...(minutes > 0 ? [{ text: fill(t.task, { t: L.duration(minutes) }), n: 0 }] : [])];
-  };
+  const sessions = (named: boolean) => (named && counted(act.map((s) => s.model))) || L.plural(t.sessions, act.length);
   const project = (on: Record<Part, boolean>, s: LiveSession) => (on.showProject ? ` · ${s.project}` : "");
 
-  // the session with the most agents owns the card; of two equal ones, the older task
+  // agents at work come before a question in another session; the steps and the timer are those of the session with the most
   const lead = act.filter((s) => s.agents.length && s.scene !== "waiting").sort((a, b) => b.agents.length - a.agents.length || a.since - b.since)[0];
   if (lead) {
-    const n = lead.agents.length;
+    const agents = act.flatMap((s) => s.agents);
+    const n = agents.length;
     const rest = act.filter((s) => s !== lead);
     const busy = rest.filter((s) => s.scene !== "waiting");
-    const helpers = busy.flatMap((s) => s.agents).length;
-    const others: string[] = [];
-    if (busy.length) others.push(L.plural(t.sessions, busy.length, `+${busy.length}`) + (helpers ? ` · ${L.plural(t.agents, helpers)}` : ""));
+    const count = L.plural(t.agents, n);
+    const who = (named: boolean) => {
+      if (named && new Set(act.map((s) => s.model)).size <= 2) return tally(act.map((s) => s.model));
+      return act.length > 1 ? L.plural(t.sessions, act.length) : "Claude";
+    };
+    // what goes on in the other sessions
+    const others = busy.length ? [[...new Set(busy.map((s) => t.scene[s.scene]))].slice(0, 2).join(" · ")] : [];
     if (rest.length > busy.length) others.push(L.plural(t.asking, rest.length - busy.length));
-    return { state: "team", n, title: mark("🪄") + L.plural(t.team, n), first: (on) => `${on.showModel ? `${modelName(lead.model)} → ${tally(lead.agents, true)}` : `Claude → ${L.plural(t.agents, n)}`}${project(on, lead)}`, hover: (name, named) => rows(`${name} → ${L.plural(t.agents, n)}`, named), model: lead.model, start: cfg.elapsedFrom === "app" ? start : lead.since, progress: lead.progress, others, crew: rest.length ? { tasks: act.length, helpers: act.flatMap((s) => s.agents).length } : undefined };
+    const kinds = agents.some((m) => m) ? tally(agents, true) : "";
+    return { state: "team", n, title: (on) => `${mark("🪄")}${who(on.showModel)} → ${count}`, first: (on) => ((on.showModel && kinds) || "Claude") + project(on, lead), hover: (_, named) => (named && counted(act.flatMap((s) => [s.model, ...s.agents.map((m) => m ?? s.model)]))) || `${L.plural(t.sessions, act.length)} · ${count}`, model: lead.model, start: cfg.elapsedFrom === "app" ? start : lead.since, progress: lead.progress, others, crew: rest.length ? { tasks: act.length, helpers: n } : undefined };
   }
   const waiting = act.find((s) => s.scene === "waiting");
   if (waiting) {
     const more = act.length > 1 ? ` · ${L.plural(t.sessions, act.length)}` : "";
-    return { state: "waiting", title: title("waiting"), first: (on) => (on.showModel ? modelName(waiting.model) : "Claude") + (act.length === 1 ? project(on, waiting) : "") + more, hover: (name, named) => rows(name, named), model: waiting.model, start: since, progress: waiting.progress };
+    return { state: "waiting", title: title("waiting"), first: (on) => (on.showModel ? modelName(waiting.model) : "Claude") + (act.length === 1 ? project(on, waiting) : "") + more, hover: (name, named) => (act.length > 1 ? sessions(named) : name), model: waiting.model, start: since, progress: waiting.progress };
   }
   if (act.length > 1) {
-    return { state: "multi", n: act.length, title: mark("🎪") + L.plural(t.multi, act.length), first: (on) => (on.showModel ? tally(act.map((s) => s.model)) : L.plural(t.sessions, act.length)), hover: (_, named) => (cfg.tone !== "plain" ? fill(t.trenchcoat, { n: act.length }) : rows("", named)), model: act[0]!.model, start: since };
+    return { state: "multi", n: act.length, title: mark("🎪") + L.plural(t.multi, act.length), first: (on) => (on.showModel ? tally(act.map((s) => s.model)) : L.plural(t.sessions, act.length)), hover: (_, named) => (cfg.tone !== "plain" ? fill(t.trenchcoat, { n: act.length }) : sessions(named)), model: act[0]!.model, start: since };
   }
   const s = act[0]!;
   // the thinking text changes every 45 seconds; every third one is the plain "Thinking"
   const beat = Math.floor(now / 45_000);
   const muse = (beat - Math.floor(beat / 3) - 1) % MUSING_EMOJI.length;
   const musing = cfg.tone === "playful" && s.scene === "thinking" && beat % 3;
-  return { state: s.scene, title: musing ? `${MUSING_EMOJI[muse]} ${t.musing[muse]}` : title(s.scene), first: (on) => (on.showModel ? modelName(s.model) : "Claude") + project(on, s), hover: rows, model: s.model, start: since, progress: s.progress };
+  return { state: s.scene, title: musing ? `${MUSING_EMOJI[muse]} ${t.musing[muse]}` : title(s.scene), first: (on) => (on.showModel ? modelName(s.model) : "Claude") + project(on, s), hover: (name) => name, model: s.model, start: since, progress: s.progress };
 }
 
 /** Real numbers where there are any, so the preview shows every line that is on. */
@@ -270,14 +263,27 @@ function sampleUsage(u: Usage | null): Usage {
   };
 }
 
-/** The card of any state, made by the same code as the real one from an invented moment. */
-export function sample(cfg: Config, id: StateId, usage: Usage | null, model: string | null, now: number): { card: Card; activity: DiscordActivity } {
-  const u = sampleUsage(usage);
-  const m = model ?? "claude-opus-5-6";
-  const party = id === "record" || id === "streak" ? id : null;
+/** The live sessions as they would be in this state; what they do not know is invented. */
+function momentOf(id: StateId, live: LiveSession[], model: string | null, now: number): Snapshot {
+  const act = live.filter((s) => s.active).map((s) => ({ ...s, project: s.project || "my-app", progress: s.progress ?? { done: 3, total: 5 } }));
+  const near = act.find((s) => s.scene === id) ?? act.find((s) => s.agents.length) ?? act[0];
+  const m = near?.model ?? model ?? "claude-opus-5-6";
   const still = id === "idle" || id === "done" || id === "error";
-  const one = { id: "a", active: !still, scene: party || id === "team" || id === "multi" || still ? ("coding" as const) : id, model: m, since: now - 12 * 60_000, agents: id === "team" ? Array<string>(3).fill("claude-sonnet-5-6") : [], project: "my-app", progress: { done: 3, total: 5 } };
-  const snap: Snapshot = { sessions: id === "multi" ? [one, { ...one, id: "b" }, { ...one, id: "c", model: "claude-sonnet-5-6" }] : [one], firstStart: now, outcome: id === "done" || id === "error" ? { kind: id, at: now, model: m } : null, lastModel: m };
+  const scene: Scene = id === "team" || id === "multi" || id === "record" || id === "streak" || still ? "coding" : id;
+  const one: LiveSession = { id: "a", since: now - 12 * 60_000, project: "my-app", progress: { done: 3, total: 5 }, ...near, active: !still, scene, model: m, agents: [] };
+  const helped = act.some((s) => s.agents.length && s.scene !== "waiting");
+  let sessions = [one];
+  if (id === "team") sessions = helped ? act : [{ ...one, agents: Array<string>(3).fill(m) }];
+  else if (id === "multi") sessions = act.length > 1 ? act.map((s) => ({ ...s, scene, agents: [] })) : [one, one, one];
+  else if (id === "waiting" && !helped && near?.scene === "waiting") sessions = act;
+  return { sessions, firstStart: now, outcome: id === "done" || id === "error" ? { kind: id, at: now, model: m } : null, lastModel: m };
+}
+
+/** The card of any state, made by the same code as the real one. */
+export function sample(cfg: Config, id: StateId, usage: Usage | null, model: string | null, now: number, live: LiveSession[] = []): { card: Card; activity: DiscordActivity } {
+  const u = sampleUsage(usage);
+  const party = id === "record" || id === "streak" ? id : null;
+  const snap = momentOf(id, live, model, now);
   const { off: _, ...look } = cfg.states[id] ?? {};
   const shown: Config = { ...cfg, showIdle: true, celebrate: true, states: { [id]: look } };
   const card = decide(shown, snap, u, now, now, party)!;
@@ -296,7 +302,7 @@ export function artUrl(cfg: Config, id: ArtId | "badge" | `rank-${number}`, them
 const MAX_TOOLTIP = 128;
 
 /**
- * The picture's tooltip: the sessions, as many as fit, then the tokens of the last 24 hours and what they would cost on the API.
+ * The picture's tooltip: who works, then the tokens of the last 24 hours and what they would cost on the API.
  * Discord wraps at about 30 characters and may turn a line break into a space, so no-break spaces hold each line together.
  */
 function hoverText(cfg: Config, { hover, state }: Card, usage: Usage | null): string {
@@ -305,17 +311,12 @@ function hoverText(cfg: Config, { hover, state }: Card, usage: Usage | null): st
   const last = usage?.last24;
   const spent = [
     last && (asked?.showTokens ?? cfg.showTokens) && last.tokens > 0 ? `${L.compact(last.tokens).text} ${L.t.tokens}` : "",
-    last && (asked?.showCost ?? cfg.showCost) && last.cost >= 0.01 ? `≈${L.usd(last.cost)} API` : "",
+    last && (asked?.showCost ?? cfg.showCost) && last.cost >= 0.01 ? `≈${L.usd(last.cost)}` : "",
   ].filter(Boolean);
-  const tail = spent.length ? [spent.join(" · "), L.t.last24] : [];
-  const text = (k: number): string => {
-    const rest = hover.slice(k).reduce((n, row) => n + row.n, 0);
-    const lines = [...hover.slice(0, k).map((row) => row.text), ...(rest ? [L.plural(L.t.sessions, rest, `+${rest}`)] : []), ...tail];
-    return lines.map((line) => line.replaceAll(" ", "\u00a0")).join("\n");
-  };
-  let k = hover.length;
-  while (k > 1 && text(k).length > MAX_TOOLTIP) k--;
-  return text(k).slice(0, MAX_TOOLTIP);
+  // a long list of models may wrap, but only between two of them
+  const who = hover.replaceAll(" ", "\u00a0").replaceAll("\u00a0·\u00a0", hover.length > 30 ? "\u00a0· " : "\u00a0·\u00a0");
+  const rest = spent.length ? [spent.join(" · "), L.t.last24].map((line) => line.replaceAll(" ", "\u00a0")) : [];
+  return [who, ...rest].join("\n").slice(0, MAX_TOOLTIP);
 }
 
 export function toActivity(cfg: Config, card: Card, usage: Usage | null, now: number): DiscordActivity {
