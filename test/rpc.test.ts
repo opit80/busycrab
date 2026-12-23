@@ -46,6 +46,13 @@ test("commands and tools map to the right scene", () => {
   assert.equal(classifyCommand("npm run build"), "building");
   assert.equal(classifyCommand("cargo build --release"), "building");
   assert.equal(classifyCommand("npm run dev"), "terminal");
+  // questions about branches and tags ship nothing
+  for (const c of ["git merge-base main HEAD", "git -C /x merge-tree --write-tree a b", "git tag -l", "git tag --sort=-creatordate | head", "git tag", "git tag | tail -1"]) assert.equal(classifyCommand(c), "terminal", c);
+  for (const c of ["git tag v1.0.0", 'git tag -a v1 -m "x"', "git tag -f v1", "git merge --ff-only x", "git -C /x push"]) assert.equal(classifyCommand(c), "shipping", c);
+  // a word that is only looked for is not a command
+  assert.equal(classifyCommand('grep -n "vitest|git push" package.json | head'), "reading");
+  assert.equal(classifyCommand("grep -c tsc a.json; npm run build"), "building");
+  assert.equal(classifyCommand('echo "npm test" && npm ci'), "installing");
   assert.equal(classifyTool("Edit"), "coding");
   assert.equal(classifyTool("mcp__Claude_Browser__navigate"), "web");
   assert.equal(classifyTool("mcp__ccd_turn__update_plan"), null);
@@ -784,6 +791,40 @@ test("sessions: an agent that gets a new message after it had finished works aga
   assert.deepEqual(agents(), ["fable"]);
   put({ model: "fable", finished: true }, at + 1);
   assert.deepEqual(agents(), []);
+});
+
+test("sessions: the last line of an agent tells whether it still works", () => {
+  const home = tmp();
+  const dir = join(home, "projects", "p", "s1", "subagents", "workflows", "wf_1");
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(join(home, "sessions"), { recursive: true });
+  writeFileSync(join(home, "sessions", "1.json"), JSON.stringify({ pid: 1, sessionId: "s1", cwd: "/x/demo", startedAt: Date.now() - 3_600_000, status: "busy" }));
+  writeFileSync(join(home, "projects", "p", "s1.jsonl"), "");
+  const log = join(dir, "agent-1.jsonl");
+  writeFileSync(join(dir, "agent-1.meta.json"), JSON.stringify({ model: "opus" }));
+  const said = (content: unknown) => JSON.stringify({ type: "user", message: { content } }) + "\n";
+  const r = new SessionReader(home, () => true, () => []);
+  const count = (minutes = 0) => {
+    const at = Date.now() / 1000 - minutes * 60;
+    utimesSync(log, at, at);
+    return r.read().sessions[0]!.agents.length;
+  };
+  writeFileSync(log, asst([tool("1", "StructuredOutput")]));
+  assert.equal(count(), 1);
+  // agents of a workflow end with their output, and no file says that they have finished
+  appendFileSync(log, said([{ type: "tool_result", tool_use_id: "1", content: "Structured output provided successfully" }]));
+  assert.equal(count(), 0);
+  appendFileSync(log, said("one more thing"));
+  assert.equal(count(), 1, "a new message");
+  appendFileSync(log, said([{ type: "text", text: "[Request interrupted by user for tool use]" }]));
+  assert.equal(count(), 0);
+  // a long command writes nothing until it is done
+  appendFileSync(log, asst([tool("2", "Bash")]));
+  assert.equal(count(9), 1);
+  assert.equal(count(16), 0);
+  appendFileSync(log, said([{ type: "tool_result", tool_use_id: "2", content: "ok" }]));
+  assert.equal(count(9), 0);
+  assert.equal(count(1), 1);
 });
 
 test("sessions: the exact model of an agent comes from its transcript", () => {

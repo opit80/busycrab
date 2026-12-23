@@ -30,6 +30,8 @@ export interface Snapshot {
 
 /** A subagent that has not written to its file for this long counts as finished (or dead). */
 const AGENT_STALE_MS = 5 * 60_000;
+/** Unless it waits for a command: that writes nothing until it is done, and may run for 10 minutes. */
+const AGENT_TOOL_MS = 15 * 60_000;
 const LOCATE_MS = 30_000;
 /** Sessions that are missing from ~/.claude/sessions are looked for this often, among transcripts written in this time. */
 const UNLISTED_MS = 10_000;
@@ -71,6 +73,34 @@ function answeredBy(path: string): string | null {
   }
 }
 
+const TAIL_BYTES = 64 * 1024;
+
+/**
+ * What an agent does by the last message in its transcript. The agents of a workflow, and those that the user
+ * interrupts, end without a note in their record.
+ */
+function doing(path: string): "ended" | "tool" | null {
+  const fd = openSync(path, "r");
+  try {
+    const { size } = statSync(path);
+    const buf = Buffer.allocUnsafe(Math.min(TAIL_BYTES, size));
+    const lines = buf.toString("utf8", 0, readSync(fd, buf, 0, buf.length, size - buf.length)).split("\n");
+    for (const line of lines.reverse()) {
+      if (!line.includes('"type":"assistant"') && !line.includes('"type":"user"')) continue;
+      const { type, message } = JSON.parse(line);
+      const blocks: any[] = Array.isArray(message?.content) ? message.content : [];
+      if (type === "assistant") return blocks.some((b) => b.type === "tool_use") ? "tool" : null;
+      const over = blocks.some((b) => (b.type === "tool_result" ? b.content === "Structured output provided successfully" : String(b.text).startsWith("[Request interrupted")));
+      return over ? "ended" : null;
+    }
+  } catch {
+    /* a line that is cut off says nothing */
+  } finally {
+    closeSync(fd);
+  }
+  return null;
+}
+
 interface Tracked {
   transcript: Transcript | null;
   locatedAt: number;
@@ -78,6 +108,8 @@ interface Tracked {
   finished: Map<string, number>;
   /** Exact models of the agents, by file. */
   models: Map<string, string>;
+  /** What the agents do, by file, with the state of the file it was read from. */
+  doing: Map<string, { mark: string; what: ReturnType<typeof doing> }>;
   listed: boolean;
   remote?: boolean;
 }
@@ -167,7 +199,11 @@ export class SessionReader {
         const log = join(dir, n.replace(/\.meta\.json$/, ".jsonl"));
         const { mtimeMs: mtime, size } = statSync(log);
         if (meta.finished) t.finished.set(n, written);
-        else if (mtime >= startedAt && now - mtime < AGENT_STALE_MS) {
+        else if (mtime >= startedAt && now - mtime < AGENT_TOOL_MS) {
+          let last = t.doing.get(n);
+          const mark = `${mtime} ${size}`;
+          if (last?.mark !== mark) t.doing.set(n, (last = { mark, what: doing(log) }));
+          if (last.what === "ended" || (last.what !== "tool" && now - mtime >= AGENT_STALE_MS)) continue;
           // the record only has a short name such as "opus", or "inherit"
           const short = typeof meta.model === "string" && meta.model !== "inherit" ? meta.model : t.transcript.model;
           const exact = t.models.get(n) ?? answeredBy(log) ?? (size > HEAD_BYTES ? short : null);
@@ -221,7 +257,7 @@ export class SessionReader {
       firstStart = firstStart === null ? s.startedAt : Math.min(firstStart, s.startedAt);
 
       let t = this.#tracked.get(s.sessionId);
-      if (!t) this.#tracked.set(s.sessionId, (t = { transcript: null, locatedAt: 0, wasActive: null, finished: new Map(), models: new Map(), listed: true }));
+      if (!t) this.#tracked.set(s.sessionId, (t = { transcript: null, locatedAt: 0, wasActive: null, finished: new Map(), models: new Map(), doing: new Map(), listed: true }));
       t.listed = true;
       this.#pollTranscript(t, s.sessionId, now);
       const agents = this.#agents(t, s.startedAt, now);
@@ -237,7 +273,7 @@ export class SessionReader {
       live.add(s.id);
       this.#ended.delete(s.id);
       let t = this.#tracked.get(s.id);
-      if (!t) this.#tracked.set(s.id, (t = { transcript: null, locatedAt: 0, wasActive: null, finished: new Map(), models: new Map(), listed: true }));
+      if (!t) this.#tracked.set(s.id, (t = { transcript: null, locatedAt: 0, wasActive: null, finished: new Map(), models: new Map(), doing: new Map(), listed: true }));
       t.listed = t.remote = true;
       this.#pollTranscript(t, s.id, now);
       const x = t.transcript;
@@ -252,7 +288,7 @@ export class SessionReader {
     for (const [id, path] of this.#findUnlisted(live, now)) {
       if (live.has(id)) continue;
       let t = this.#tracked.get(id);
-      if (!t) this.#tracked.set(id, (t = { transcript: new Transcript(path), locatedAt: now, wasActive: null, finished: new Map(), models: new Map(), listed: false }));
+      if (!t) this.#tracked.set(id, (t = { transcript: new Transcript(path), locatedAt: now, wasActive: null, finished: new Map(), models: new Map(), doing: new Map(), listed: false }));
       t.listed = false;
       try {
         t.transcript?.poll();

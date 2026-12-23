@@ -10,15 +10,18 @@ const TAIL = 2 * 1024 * 1024;
 const STICKY_MS = 15_000;
 
 const TEST = /\b(vitest|jest|pytest|playwright test|mocha|ctest|node --test|(?:npm|pnpm|yarn|bun|cargo|go|dotnet|gradlew?)\s+(?:run\s+)?(?:test|check|lint|typecheck|clippy|vet)|tsc\b|eslint)\b/i;
-const SHIP = /\b(git\s+(?:-C\s+\S+\s+)?(?:commit|push|merge|tag)|gh\s+(?:pr|release)\s+(?:create|merge)|(?:vercel|wrangler|netlify|fly|firebase)\s+(?:deploy|publish|--prod)|npm\s+publish|docker\s+push)\b/i;
+const SHIP = /\b(git\s+(?:-C\s+\S+\s+)?(?:(?:commit|push|merge)(?![-\w])|tag(?=\s+(?:-[asmfu]+\s+)*[\w"'$]))|gh\s+(?:pr|release)\s+(?:create|merge)|(?:vercel|wrangler|netlify|fly|firebase)\s+(?:deploy|publish|--prod)|npm\s+publish|docker\s+push)\b/i;
 const INSTALL = /\b((?:npm|pnpm|yarn|bun)\s+(?:i|ci|install|add)\b|(?:pip3?|uv|cargo|go|gem|brew|apt(?:-get)?|winget|choco|scoop)\s+(?:pip\s+)?(?:install|add|get)\b|playwright\s+install|dotnet\s+(?:add|restore))/i;
 const BUILD = /\b((?:npm|pnpm|yarn|bun)\s+(?:run\s+)?build|(?:cargo|go|dotnet|docker|vite|next|swift|flutter)\s+build|gradlew?(?:\.bat)?\s+\S*(?:assemble|build)|mvn\s|msbuild|cmake|csc(?:\.exe)?\s)/i;
 const EDIT = /(<<\s*['"]?\w+|\bsed\s+-i|\bSet-Content\b|\bOut-File\b|\bAdd-Content\b|\bapply_patch\b)/;
 const LOOK = /^\s*(?:cd\s+\S+\s*(?:&&|;)\s*)?(?:cat|head|tail|less|grep|rg|ls|find|fd|tree|wc|sed\s+-n|git\s+(?:status|log|diff|show|blame)|Get-Content|Get-ChildItem|Select-String)\b/i;
 
+/** Commands that only show or look for text; what they name does not run. */
+const QUOTE = /\b(?:grep|rg|echo|printf|Select-String|Write-Output|Write-Host)\b(?:"[^"]*"|'[^']*'|[^;&|\n"'])*/gi;
+
 export function classifyCommand(cmd: string): Scene {
   // the content of a file written by a command is not a command
-  const bare = cmd.replace(/<<-?\s*['"]?(\w+)['"]?[\s\S]*?\n\s*\1(?=\s|$)/g, "").replace(/@'[\s\S]*?\n'@/g, "");
+  const bare = cmd.replace(/<<-?\s*['"]?(\w+)['"]?[\s\S]*?\n\s*\1(?=\s|$)/g, "").replace(/@'[\s\S]*?\n'@/g, "").replace(QUOTE, "");
   if (SHIP.test(bare)) return "shipping";
   if (TEST.test(bare)) return "testing";
   if (INSTALL.test(bare)) return "installing";
