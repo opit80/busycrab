@@ -155,7 +155,7 @@ test("SSH sessions: the desktop app's record says when they work", () => {
   const seen = (at: number, start: number | null = appStart) => r.read(at, start).sessions.map((x) => [x.id, x.active, x.scene, x.since]);
 
   // no transcript has arrived yet
-  put({ turnOpenAt: now }, now);
+  put({ lastTurnEdgeAt: now, latestUserFrameAt: now + 23_000, sshReattach: { midTurn: true } }, now); // latestUserFrameAt is in the time of the other computer
   assert.deepEqual(r.read(now + 1000, appStart).sessions, [{ id: "r1", active: true, scene: "thinking", model: "claude-opus-5-6", since: now, agents: [], project: "demo", progress: null }]);
 
   // the copy of the transcript fills in what it does; the clock of the other computer is ahead
@@ -166,24 +166,24 @@ test("SSH sessions: the desktop app's record says when they work", () => {
   assert.deepEqual(seen(now + 5000), [["r1", true, "coding", now]]);
 
   // the end is in the record before it is in the transcript
-  put({ lastTurnEdgeAt: now + 8000 }, now + 8000);
+  put({ lastTurnEdgeAt: now + 8000, latestUserFrameAt: now + 23_000, sshReattach: { midTurn: false } }, now + 8000);
   let s = r.read(now + 12_000, appStart);
   assert.deepEqual([s.sessions.map((x) => [x.id, x.active]), s.outcome?.kind], [[["r1", false]], "done"]);
 
   // a new turn does not show the last one again
   appendFileSync(join(copy, "r1.jsonl"), asst([{ type: "text", text: "done" }], now + 18_000).replace('"id":"msg_1"', '"id":"msg_1","stop_reason":"end_turn"'));
-  put({ lastTurnEdgeAt: now + 20_000, turnOpenAt: now + 20_000 }, now + 20_000);
+  put({ lastTurnEdgeAt: now + 20_000, latestUserFrameAt: now + 43_000, sshReattach: { midTurn: true } }, now + 20_000);
   assert.deepEqual(seen(now + 21_000), [["r1", true, "thinking", now + 20_000]]);
 
   // stopped by the user: neither done nor failed
   const before = r.read(now + 21_000, appStart).outcome?.at;
-  put({ lastTurnEdgeAt: now + 25_000, lastTurnCutShort: true }, now + 25_000);
+  put({ lastTurnEdgeAt: now + 25_000, lastTurnCutShort: true, sshReattach: { midTurn: false } }, now + 25_000);
   assert.equal(r.read(now + 26_000, appStart).outcome?.at, before);
 
   // failed
-  put({ turnOpenAt: now + 30_000 }, now + 30_000);
+  put({ lastTurnEdgeAt: now + 30_000, sshReattach: { midTurn: true } }, now + 30_000);
   r.read(now + 31_000, appStart);
-  put({ lastTurnEdgeAt: now + 35_000, errorAt: now + 35_000 }, now + 35_000);
+  put({ lastTurnEdgeAt: now + 35_000, errorAt: now + 35_000, sshReattach: { midTurn: false } }, now + 35_000);
   assert.equal(r.read(now + 36_000, appStart).outcome?.kind, "error");
 });
 
@@ -193,11 +193,11 @@ test("SSH sessions: closed, archived, local and leftover records do not count", 
   mkdirSync(dir, { recursive: true });
   const put = (id: string, o: object, at = now) => {
     const f = join(dir, `local_${id}.json`);
-    writeFileSync(f, JSON.stringify({ cliSessionId: id, cwd: "/srv/demo", sshConfig: { sshHost: "h" }, sshRemoteProcessId: "p", turnOpenAt: now, ...o }));
+    writeFileSync(f, JSON.stringify({ cliSessionId: id, cwd: "/srv/demo", sshConfig: { sshHost: "h" }, sshRemoteProcessId: "p", lastTurnEdgeAt: now, sshReattach: { midTurn: true }, ...o }));
     utimesSync(f, at / 1000, at / 1000);
   };
   put("ok", {});
-  put("closed", { sshRemoteProcessId: undefined, turnOpenAt: undefined, lastTurnEdgeAt: now });
+  put("closed", { sshRemoteProcessId: undefined, sshReattach: undefined, lastTurnEdgeAt: now });
   put("archived", { isArchived: true });
   put("local", { sshConfig: undefined });
   put("leftover", {}, now - 120_000);
@@ -214,7 +214,7 @@ test("SSH sessions: archived in the middle of its work, gone at once", () => {
   const copy = join(home, "projects", "ssh-r1");
   mkdirSync(dir, { recursive: true });
   mkdirSync(copy, { recursive: true });
-  const put = (isArchived: boolean) => writeFileSync(join(dir, "local_1.json"), JSON.stringify({ cliSessionId: "r1", isArchived, sshConfig: {}, sshRemoteProcessId: "p", turnOpenAt: now }));
+  const put = (isArchived: boolean) => writeFileSync(join(dir, "local_1.json"), JSON.stringify({ cliSessionId: "r1", isArchived, sshConfig: {}, sshRemoteProcessId: "p", lastTurnEdgeAt: now, sshReattach: { midTurn: true } }));
   put(false);
   writeFileSync(join(copy, "r1.jsonl"), asst([tool("1", "Edit")], now + 20_000)); // the other clock is ahead
   const r = new SessionReader(home, () => true, () => [app]);

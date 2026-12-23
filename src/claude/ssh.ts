@@ -1,6 +1,7 @@
 // Sessions that the desktop app runs on another computer over SSH. Claude Code writes its files there, and the copy of
-// the transcript arrives late; but the app keeps a record of every session here and notes each start and end of a turn.
-// The format is not documented: a record without these times leaves the decision to the transcript.
+// the transcript arrives late, often only at the end of a turn; but the app keeps a record of every session here and notes
+// whether a turn is running.
+// The format is not documented: a record without this leaves the decision to the transcript.
 //
 // PRIVACY: only the fields of SshSession leave this file. The records also hold chat titles and the address of the
 // other computer; they are never stored anywhere.
@@ -12,7 +13,7 @@ export interface SshSession {
   id: string;
   model: string | null;
   project: string;
-  /** Start of the turn that is running, or null. */
+  /** Start of the turn that is running by the clock of this computer, or null. */
   turnAt: number | null;
   /** Last start or end of a turn; 0 if the record does not say. */
   edgeAt: number;
@@ -53,7 +54,7 @@ function parse(file: string): SshSession | null {
     id: j.cliSessionId,
     model: typeof j.model === "string" ? j.model : null,
     project: basename(String(j.cwd ?? "").replace(/\\/g, "/")),
-    turnAt: time(j.turnOpenAt) || null,
+    turnAt: j.sshReattach?.midTurn === true ? time(j.lastTurnEdgeAt) || time(j.lastActivityAt) || null : null,
     edgeAt: time(j.lastTurnEdgeAt),
     cut: j.lastTurnCutShort === true,
     errorAt: time(j.errorAt),
