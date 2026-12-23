@@ -71,7 +71,7 @@ export interface Config {
 }
 
 export const DEFAULTS: Config = {
-  clientId: "1472915568930848829",
+  clientId: "1585142597402234882",
   appName: "Claude",
   lang: "auto",
   cardLang: "en",
