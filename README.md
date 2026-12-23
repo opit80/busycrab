@@ -53,7 +53,7 @@ Your texts can contain live values: `{model}` `{tokens}` `{month}` `{total}` `{t
 
 ## Privacy
 
-Busycrab reads the session files that Claude Code keeps in `~/.claude` and never changes them.
+Busycrab reads the session files that Claude Code keeps in `~/.claude`, and the desktop app's own session records to notice work over SSH. It never changes them.
 
 | Goes to Discord | Never leaves your computer |
 |---|---|

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -137,6 +137,103 @@ test("sessions that Claude Code does not list are found by their transcript", ()
   assert.equal(r2.read(now + 12_000).sessions.find((x) => x.id === "s1"), undefined);
   put(2);
   assert.equal(new SessionReader(home, () => false).read(now + 8000).sessions.find((x) => x.id === "s1"), undefined);
+});
+
+test("SSH sessions: the desktop app's record says when they work", () => {
+  const home = tmp();
+  const app = tmp();
+  const dir = join(app, "claude-code-sessions", "account", "org");
+  mkdirSync(dir, { recursive: true });
+  const put = (o: object, at: number, name = "local_1") => {
+    const f = join(dir, `${name}.json`);
+    writeFileSync(f, JSON.stringify({ cliSessionId: "r1", cwd: "/srv/demo", model: "claude-opus-5-6", isArchived: false, sshConfig: { sshHost: "h" }, sshRemoteProcessId: "p", ...o }));
+    utimesSync(f, at / 1000, at / 1000);
+  };
+  const appStart = now - 60_000;
+  const reader = () => new SessionReader(home, () => true, () => [app]);
+  const r = reader();
+  const seen = (at: number, start: number | null = appStart) => r.read(at, start).sessions.map((x) => [x.id, x.active, x.scene, x.since]);
+
+  // no transcript has arrived yet
+  put({ turnOpenAt: now }, now);
+  assert.deepEqual(r.read(now + 1000, appStart).sessions, [{ id: "r1", active: true, scene: "thinking", model: "claude-opus-5-6", since: now, agents: [], project: "demo", progress: null }]);
+
+  // the copy of the transcript fills in what it does; the clock of the other computer is ahead
+  const copy = join(home, "projects", "ssh-r1");
+  mkdirSync(copy, { recursive: true });
+  const say = (at: number, text: string) => JSON.stringify({ type: "user", timestamp: iso(at), message: { content: text } }) + "\n";
+  writeFileSync(join(copy, "r1.jsonl"), say(now + 10_000, "do it") + asst([tool("1", "Edit")], now + 11_000));
+  assert.deepEqual(seen(now + 5000), [["r1", true, "coding", now]]);
+
+  // the end is in the record before it is in the transcript
+  put({ lastTurnEdgeAt: now + 8000 }, now + 8000);
+  let s = r.read(now + 12_000, appStart);
+  assert.deepEqual([s.sessions.map((x) => [x.id, x.active]), s.outcome?.kind], [[["r1", false]], "done"]);
+
+  // a new turn does not show the last one again
+  appendFileSync(join(copy, "r1.jsonl"), asst([{ type: "text", text: "done" }], now + 18_000).replace('"id":"msg_1"', '"id":"msg_1","stop_reason":"end_turn"'));
+  put({ lastTurnEdgeAt: now + 20_000, turnOpenAt: now + 20_000 }, now + 20_000);
+  assert.deepEqual(seen(now + 21_000), [["r1", true, "thinking", now + 20_000]]);
+
+  // stopped by the user: neither done nor failed
+  const before = r.read(now + 21_000, appStart).outcome?.at;
+  put({ lastTurnEdgeAt: now + 25_000, lastTurnCutShort: true }, now + 25_000);
+  assert.equal(r.read(now + 26_000, appStart).outcome?.at, before);
+
+  // failed
+  put({ turnOpenAt: now + 30_000 }, now + 30_000);
+  r.read(now + 31_000, appStart);
+  put({ lastTurnEdgeAt: now + 35_000, errorAt: now + 35_000 }, now + 35_000);
+  assert.equal(r.read(now + 36_000, appStart).outcome?.kind, "error");
+});
+
+test("SSH sessions: closed, archived, local and leftover records do not count", () => {
+  const app = tmp();
+  const dir = join(app, "claude-code-sessions", "account", "org");
+  mkdirSync(dir, { recursive: true });
+  const put = (id: string, o: object, at = now) => {
+    const f = join(dir, `local_${id}.json`);
+    writeFileSync(f, JSON.stringify({ cliSessionId: id, cwd: "/srv/demo", sshConfig: { sshHost: "h" }, sshRemoteProcessId: "p", turnOpenAt: now, ...o }));
+    utimesSync(f, at / 1000, at / 1000);
+  };
+  put("ok", {});
+  put("closed", { sshRemoteProcessId: undefined, turnOpenAt: undefined, lastTurnEdgeAt: now });
+  put("archived", { isArchived: true });
+  put("local", { sshConfig: undefined });
+  put("leftover", {}, now - 120_000);
+  writeFileSync(join(dir, "local_half.json"), '{"cliSessionId":"half"');
+  const ids = (start: number | null) => new SessionReader(tmp(), () => true, () => [app]).read(now + 1000, start).sessions.map((x) => x.id);
+  assert.deepEqual(ids(now - 60_000), ["ok"]);
+  assert.deepEqual(ids(null), []);
+});
+
+test("SSH sessions: archived in the middle of its work, gone at once", () => {
+  const home = tmp();
+  const app = tmp();
+  const dir = join(app, "claude-code-sessions", "account", "org");
+  const copy = join(home, "projects", "ssh-r1");
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(copy, { recursive: true });
+  const put = (isArchived: boolean) => writeFileSync(join(dir, "local_1.json"), JSON.stringify({ cliSessionId: "r1", isArchived, sshConfig: {}, sshRemoteProcessId: "p", turnOpenAt: now }));
+  put(false);
+  writeFileSync(join(copy, "r1.jsonl"), asst([tool("1", "Edit")], now + 20_000)); // the other clock is ahead
+  const r = new SessionReader(home, () => true, () => [app]);
+  assert.equal(r.read(now + 1000, now - 60_000).sessions.length, 1);
+  put(true);
+  assert.deepEqual(r.read(now + 12_000, now - 60_000).sessions, []);
+});
+
+test("SSH sessions: without turn times in the record the transcript decides", () => {
+  const home = tmp();
+  const app = tmp();
+  const dir = join(app, "claude-code-sessions", "account", "org");
+  const copy = join(home, "projects", "ssh-r1");
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(copy, { recursive: true });
+  writeFileSync(join(dir, "local_1.json"), JSON.stringify({ cliSessionId: "r1", cwd: "/srv/demo", sshConfig: {}, sshRemoteProcessId: "p" }));
+  writeFileSync(join(copy, "r1.jsonl"), asst([tool("1", "Edit")]));
+  const s = new SessionReader(home, () => true, () => [app]).read(now + 1000, now - 60_000);
+  assert.deepEqual(s.sessions.map((x) => [x.id, x.active, x.scene]), [["r1", true, "coding"]]);
 });
 
 test("card: one task, team, several, waiting, idle, closed", () => {

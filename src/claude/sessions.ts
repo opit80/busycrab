@@ -3,6 +3,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir, uptime } from "node:os";
 import { basename, join } from "node:path";
 import type { Scene } from "../render/scenes.ts";
+import { desktopHomes, SshReader } from "./ssh.ts";
 import { type Progress, Transcript } from "./transcript.ts";
 
 export interface LiveSession {
@@ -33,6 +34,8 @@ const LOCATE_MS = 30_000;
 /** Sessions that are missing from ~/.claude/sessions are looked for this often, among transcripts written in this time. */
 const UNLISTED_MS = 10_000;
 const UNLISTED_AGE_MS = 10 * 60_000;
+/** The clock of another computer may be this much ahead of ours. */
+const SKEW_MS = 60_000;
 
 export const claudeHome = (): string => process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude");
 
@@ -51,6 +54,7 @@ interface Tracked {
   wasActive: boolean | null;
   finished: Set<string>;
   listed: boolean;
+  remote?: boolean;
 }
 
 export class SessionReader {
@@ -63,10 +67,12 @@ export class SessionReader {
   /** When a listed session ended. Closed in the middle of its work, it must not count as an unlisted one. */
   #ended = new Map<string, number>();
   readonly #alive: (pid: number) => boolean;
+  readonly #ssh: SshReader;
 
-  constructor(home = claudeHome(), isAlive = alive) {
+  constructor(home = claudeHome(), isAlive = alive, homes = desktopHomes) {
     this.home = home;
     this.#alive = isAlive;
+    this.#ssh = new SshReader(homes);
   }
 
   #locate(id: string): string | null {
@@ -79,6 +85,20 @@ export class SessionReader {
       if (!best || m > best.m) best = { p, m };
     }
     return best?.p ?? null;
+  }
+
+  /** Finds the transcript of a session and reads what is new in it. */
+  #pollTranscript(t: Tracked, id: string, now: number): void {
+    try {
+      if (now - t.locatedAt > (t.transcript ? LOCATE_MS : 2000)) {
+        t.locatedAt = now;
+        const p = this.#locate(id);
+        if (p && p !== t.transcript?.path) t.transcript = new Transcript(p);
+      }
+      t.transcript?.poll();
+    } catch {
+      t.transcript = null;
+    }
   }
 
   /** The desktop app runs some sessions without listing them; only their transcripts show that they work. */
@@ -127,17 +147,17 @@ export class SessionReader {
   }
 
   /** Remembers the model, and how the work ended when it just did. */
-  #follow(t: Tracked, active: boolean, now: number): void {
-    const model = t.transcript?.model ?? null;
+  #follow(t: Tracked, active: boolean, now: number, model = t.transcript?.model ?? null, end?: { cut: boolean; errorAt: number }): void {
     if (active) this.#lastModel = model ?? this.#lastModel;
-    if (t.wasActive && !active && !t.transcript?.interrupted) {
-      const failed = (t.transcript?.errorAt ?? 0) > now - 60_000;
+    if (t.wasActive && !active && !(end ? end.cut : t.transcript?.interrupted)) {
+      const failed = Math.max(t.transcript?.errorAt ?? 0, end?.errorAt ?? 0) > now - 60_000;
       this.#outcome = { kind: failed ? "error" : "done", at: now, model };
     }
     t.wasActive = active;
   }
 
-  read(now = Date.now()): Snapshot {
+  /** `appStart`: since when the desktop app is open. Without it there are no SSH sessions. */
+  read(now = Date.now(), appStart: number | null = null): Snapshot {
     const boot = now - uptime() * 1000 - 60_000;
     const sessions: LiveSession[] = [];
     let firstStart: number | null = null;
@@ -168,16 +188,7 @@ export class SessionReader {
       let t = this.#tracked.get(s.sessionId);
       if (!t) this.#tracked.set(s.sessionId, (t = { transcript: null, locatedAt: 0, wasActive: null, finished: new Set(), listed: true }));
       t.listed = true;
-      if (now - t.locatedAt > (t.transcript ? LOCATE_MS : 2000)) {
-        t.locatedAt = now;
-        const p = this.#locate(s.sessionId);
-        if (p && p !== t.transcript?.path) t.transcript = new Transcript(p);
-      }
-      try {
-        t.transcript?.poll();
-      } catch {
-        t.transcript = null;
-      }
+      this.#pollTranscript(t, s.sessionId, now);
       const agents = this.#agents(t, s.startedAt, now);
       const waiting = s.status === "waiting";
       const active = s.status === "busy" || waiting || agents.length > 0 || (s.status === undefined && (t.transcript?.working(now) ?? false));
@@ -186,7 +197,23 @@ export class SessionReader {
       this.#follow(t, active, now);
       sessions.push({ id: s.sessionId, active, scene: waiting ? "waiting" : (t.transcript?.scene(now) ?? "thinking"), model, since, agents, progress: t.transcript?.plan.progress ?? null, project: basename(String(s.cwd).replace(/\\/g, "/")) });
     }
-    for (const [id, t] of this.#tracked) if (t.listed && !live.has(id) && !this.#ended.has(id)) this.#ended.set(id, now);
+    for (const s of this.#ssh.read(now, appStart)) {
+      if (live.has(s.id)) continue;
+      live.add(s.id);
+      this.#ended.delete(s.id);
+      let t = this.#tracked.get(s.id);
+      if (!t) this.#tracked.set(s.id, (t = { transcript: null, locatedAt: 0, wasActive: null, finished: new Set(), listed: true }));
+      t.listed = t.remote = true;
+      this.#pollTranscript(t, s.id, now);
+      const x = t.transcript;
+      const active = s.turnAt !== null || (x !== null && x.working(now) && x.lineAt > s.edgeAt + SKEW_MS);
+      const model = s.model ?? x?.model ?? null;
+      this.#follow(t, active, now, model, s);
+      // the copy of the transcript is late: until the new turn is in it, it only knows the last one
+      const known = x !== null && x.turnAt !== null;
+      sessions.push({ id: s.id, active, scene: known ? x.scene(now) : "thinking", model, since: s.turnAt ?? x?.turnAt ?? now, agents: [], progress: known ? x.plan.progress : null, project: s.project });
+    }
+    for (const [id, t] of this.#tracked) if (t.listed && !live.has(id) && !this.#ended.has(id)) this.#ended.set(id, now + (t.remote ? SKEW_MS : 0));
     for (const [id, path] of this.#findUnlisted(live, now)) {
       if (live.has(id)) continue;
       let t = this.#tracked.get(id);

@@ -76,9 +76,9 @@ export class Observer {
   readonly parties = new Celebrations(join(rpcHome(), "celebrated.json"));
 
   observe(cfg: Config, now = Date.now()): { card: Card | null; open: boolean; model: string | null } {
-    const snap = this.sessions.read(now);
-    const usage = this.usage.summary(now);
     const start = this.app.startedAt(now);
+    const snap = this.sessions.read(now, start);
+    const usage = this.usage.summary(now);
     const open = start !== null || snap.firstStart !== null;
     const party = open && cfg.celebrate && !isHidden(cfg, now) ? this.parties.current(usage, now, cfg.celebrateSec * 1000) : null;
     return { card: decide(cfg, snap, usage, start, now, party), open, model: snap.sessions.find((s) => s.active)?.model ?? snap.lastModel };
