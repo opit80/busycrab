@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, rmSync, utimesSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { syncBuiltinESMExports } from "node:module";
+import os, { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { artUrl, bar, type Card, decide, modelName, plain, themeAt, toActivity } from "../src/card.ts";
@@ -20,6 +21,10 @@ import { PresenceClient } from "../src/discord/presence.ts";
 import { LANGS, LOCALES, systemLang, Tongue } from "../src/i18n.ts";
 import { autostartEnabled, isHidden, panelFor, patchFor, setAutostart } from "../src/menu.ts";
 import { ALL_ART, onRing, renderFrame, ring, TEAM_MAX, THEMES } from "../src/render/scenes.ts";
+
+// sessions from before the computer started do not count, and a CI machine has only just started
+os.uptime = () => 86_400;
+syncBuiltinESMExports();
 
 const tmp = () => mkdtempSync(join(tmpdir(), "crpc-"));
 const now = new Date(2026, 5, 10, 14).getTime();
